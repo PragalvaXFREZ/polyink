@@ -398,21 +398,23 @@ Item {
         border.width: opened ? 0 : 1
         border.color: lib.rule
     }
-    // A bookmark ribbon: filled when the item is saved.
-    component Ribbon: Canvas {
-        property bool filled: true
-        width: Math.round(18 * lib.u); height: Math.round(24 * lib.u)
-        onWidthChanged: requestPaint()
-        onFilledChanged: requestPaint()
-        onPaint: {
-            const c = getContext("2d")
-            c.reset()
-            c.scale(width / 18, height / 24)
-            c.strokeStyle = lib.ink; c.fillStyle = lib.ink; c.lineWidth = 1.6; c.lineJoin = "round"
-            c.beginPath()
-            c.moveTo(2, 1.5); c.lineTo(16, 1.5); c.lineTo(16, 22.5); c.lineTo(9, 16.5); c.lineTo(2, 22.5); c.closePath()
-            if (filled) c.fill()
-            c.stroke()
+    // Paint with the page. A Canvas can deliver this icon one frame late on e-paper.
+    component Ribbon: Item {
+        implicitWidth: Math.round(18 * lib.u)
+        implicitHeight: Math.round(24 * lib.u)
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: Math.round(lib.u)
+            color: lib.ink
+            clip: true
+            Rectangle {
+                width: parent.width
+                height: width
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: parent.height - width * 0.41
+                rotation: 45
+                color: lib.paper
+            }
         }
     }
     // Lessons opened in ink over a hairline.
