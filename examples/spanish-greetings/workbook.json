@@ -1,0 +1,56 @@
+{
+  "polyink": 1,
+  "id": "es",
+  "name": "Spanish",
+  "native": "Español",
+  "level": "First greetings",
+  "sample": "¡Hola!",
+  "credit": "Original exercises by Polyink contributors, CC BY 4.0.",
+  "chapters": [
+    {
+      "title": "Greetings",
+      "goal": "Greet someone, ask how they are and say goodbye in writing.",
+      "lessons": [
+        {
+          "id": "greetings-words",
+          "type": "words",
+          "title": "Hello and goodbye",
+          "goal": "Write five words you use when you meet someone.",
+          "rows": [
+            { "write": "hola", "meaning": "hello", "say": "OH-lah", "note": "The h is silent." },
+            { "write": "adiós", "meaning": "goodbye", "say": "ah-DYOHS", "note": "The accent marks the stressed syllable." },
+            { "write": "gracias", "meaning": "thank you", "say": "GRAH-syahs", "note": "Polite with anyone, at any time of day." },
+            { "write": "amigo", "meaning": "friend", "say": "ah-MEE-goh", "note": "A friend who is a woman is amiga." },
+            { "write": "sí", "meaning": "yes", "say": "SEE", "note": "Without the accent, si means if." }
+          ]
+        },
+        {
+          "id": "greetings-phrases",
+          "type": "phrases",
+          "title": "First replies",
+          "goal": "Say good morning, ask how someone is and answer.",
+          "rows": [
+            { "write": "¡Buenos días!", "meaning": "Good morning!", "say": "BWEH-nohs DEE-ahs", "note": "An exclamation opens with ¡ and closes with !." },
+            { "write": "¿Cómo estás?", "meaning": "How are you?", "say": "KOH-moh ehs-TAHS", "note": "A question opens with ¿. Use estás with a friend." },
+            { "write": "Muy bien, gracias.", "meaning": "Very well, thanks.", "say": "mwee byehn, GRAH-syahs", "note": "Muy means very and bien means well." },
+            { "write": "Me llamo Ana.", "meaning": "My name is Ana.", "say": "meh YAH-moh AH-nah", "note": "Literally, I call myself Ana. Put your own name last." },
+            { "write": "Hasta mañana.", "meaning": "See you tomorrow.", "say": "AHS-tah mah-NYAH-nah", "note": "ñ is a letter of its own. Write the wavy line every time." }
+          ]
+        },
+        {
+          "id": "greetings-check",
+          "type": "check",
+          "title": "Checkpoint: Greetings",
+          "goal": "Reply to five everyday moments from memory.",
+          "rows": [
+            { "prompt": "A friend walks in. Say hello and call them friend.", "write": "¡Hola, amigo!", "meaning": "Hello, friend!", "say": "OH-lah, ah-MEE-goh" },
+            { "prompt": "It is morning. Greet your neighbour.", "write": "¡Buenos días!", "meaning": "Good morning!", "say": "BWEH-nohs DEE-ahs" },
+            { "prompt": "Your friend asks ¿Cómo estás? Answer and thank them.", "write": "Muy bien, gracias.", "meaning": "Very well, thanks.", "say": "mwee byehn, GRAH-syahs" },
+            { "prompt": "Tell a new classmate that your name is Ana.", "write": "Me llamo Ana.", "meaning": "My name is Ana.", "say": "meh YAH-moh AH-nah" },
+            { "prompt": "You are leaving and will be back tomorrow. Say goodbye.", "write": "Adiós, hasta mañana.", "meaning": "Goodbye, see you tomorrow.", "say": "ah-DYOHS, AHS-tah mah-NYAH-nah" }
+          ]
+        }
+      ]
+    }
+  ]
+}

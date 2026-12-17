@@ -1,0 +1,325 @@
+#!/bin/sh
+# Device-side supervisor for one physical-display trial. devices/remarkable/try-on-tablet starts it as a transient
+# systemd unit, so a dropped USB link or SSH session cannot stop it.
+# Usage: tablet-trial-run DIR   (DIR holds trial.conf, tablet-trial, study-data.json, Study.qml)
+#
+# Order: preflight (rescue timer armed, offscreen self-test) -> stop Xochitl -> run the app -> confirm
+# the app is gone -> start Xochitl once. The app ends on Exit to notebooks, a crash, the time limit,
+# a stale heartbeat (hang), a stale Mac lease (USB or Mac lost) or a stop request.
+# A failed Xochitl start triggers its OnFailure units, so it is attempted once and never while the app lives.
+#
+# Reload (devices/remarkable/reload-study): the Mac drops next.qml and a `reload` request ("NONCE SHA256") in DIR. With
+# the old app still running, the candidate gets the offscreen self-test. Only if it passes is the app
+# restarted on it, which resets the ink in memory; Xochitl stays stopped. A candidate passes probation once
+# its heartbeat has advanced three times; one that crashes, gives no heartbeat or stops beating before then
+# is replaced by the previous QML, once. The deadline, lease and stop checks keep running throughout.
+# The outcome goes to reload.status as "NONCE STATE DETAIL".
+#
+# fast_ink in trial.conf (text-pen, 1, ui, pen, mono, animation; empty for the standard refresh) becomes JP_FAST_INK
+# for every panel launch, reloads and rollbacks included. The offscreen self-tests never get it.
+set -u
+
+dir=$1
+cd "$dir" || exit 1
+. ./trial.conf
+PATH=${JP_PATH:-/usr/sbin:/usr/bin:/sbin:/bin}
+export PATH
+app=${app:-$dir/tablet-trial}
+notes=${notes:-/home/root/.local/share/remarkable}
+osrel=${osrel:-/etc/os-release}
+fast_ink=${fast_ink:-}
+
+log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$dir/log"; }
+now() { date +%s; }
+result() { printf '%s\n' "$*" >> "$dir/result"; }
+
+# One supervisor per directory. A second invocation leaves without touching anything.
+mkdir "$dir/.running" 2>/dev/null || { log 'Another supervisor holds this directory.'; exit 3; }
+
+app_pid=
+selftest_pid=
+stopped=0
+restored=0
+lease_lost=0
+
+app_alive() { [ -n "$app_pid" ] && kill -0 "$app_pid" 2>/dev/null; }
+
+# Ends the app and confirms that no tablet-trial process remains.
+kill_app() {
+    if app_alive; then
+        kill -TERM "$app_pid" 2>/dev/null
+        n=0
+        while app_alive && [ $n -lt 5 ]; do sleep 1; n=$((n + 1)); done
+        app_alive && { log 'App ignored TERM; sending KILL.'; kill -KILL "$app_pid" 2>/dev/null; sleep 1; }
+    fi
+    [ "$stopped" = 1 ] || return 0
+    n=0
+    while pids=$(pidof tablet-trial) && [ -n "$pids" ]; do
+        [ $n -ge 5 ] && return 1
+        kill -KILL $pids 2>/dev/null
+        sleep 1
+        n=$((n + 1))
+    done
+    return 0
+}
+
+restore() {
+    [ "$restored" = 1 ] && return 0
+    restored=1
+    trap '' INT TERM HUP
+    # A reload self-test is a tablet-trial process too; kill_app's sweep would also catch it.
+    [ -n "$selftest_pid" ] && kill -KILL "$selftest_pid" 2>/dev/null
+    if ! kill_app; then
+        log 'App still alive after KILL. Not starting Xochitl; the rescue timer retries. Reboot if the screen stays frozen.'
+        result 'app-not-gone'
+        return 1
+    fi
+    log 'App confirmed gone.'
+    if [ "$stopped" = 1 ]; then
+        changed=$(find "$notes" -newer "$dir/stopped" 2>/dev/null | wc -l | tr -d ' ')
+        log "Notebook files changed while Xochitl was stopped: $changed"
+        result "notes-changed $changed"
+    fi
+    if systemctl is-active --quiet xochitl; then
+        log 'Xochitl already active.'
+    else
+        log 'Starting Xochitl.'
+        systemctl start xochitl || log 'Xochitl start failed. Hold the power button to restart the tablet.'
+    fi
+    if systemctl is-active --quiet xochitl; then
+        log "Xochitl active, pid $(pidof xochitl)."
+        result 'xochitl-active'
+        systemctl stop "jp-trial-rescue-$trial_id.timer" 2>/dev/null
+    else
+        result 'xochitl-not-active'
+        return 1
+    fi
+}
+
+finish() {
+    restore
+    rc=$?
+    rm -rf "$dir/.running"
+    if [ "$lease_lost" = 1 ] || [ -e "$dir/detached" ]; then
+        # The Mac is gone and cannot collect the log, which is also in the unit's journal.
+        rm -rf -- "$dir"
+    else
+        rm -f "$dir/tablet-trial" "$dir/study-data.json" "$dir"/*.qml "$dir"/*.qml.part "$dir/reload"
+        result 'done'
+    fi
+    exit $rc
+}
+
+trap finish EXIT
+trap 'log "Supervisor signalled."; exit 1' INT TERM HUP
+
+lease=
+lease_at=$(now)
+lease_fresh() {
+    if [ "${portable:-0}" = 1 ] && [ -e "$dir/detached" ]; then return 0; fi
+    current=$(cat "$dir/lease" 2>/dev/null)
+    t=$(now)
+    if [ "$current" != "$lease" ]; then lease=$current; lease_at=$t; fi
+    [ -n "$lease" ] && [ $((t - lease_at)) -le "$lease_max" ]
+}
+
+# --- Preflight. Xochitl is untouched until every check passes.
+lease_fresh || { log 'No lease from the Mac.'; exit 1; }
+case $fast_ink in
+    ''|0) fast_ink= ;;
+    1|ui|text-pen|pen|mono|animation) ;;
+    *) log 'Unknown fast_ink in trial.conf.'; exit 1 ;;
+esac
+. "$osrel" 2>/dev/null || true
+[ "${VERSION_ID:-} ${IMG_VERSION:-}" = "$want_release" ] || { log "Firmware is not $want_release."; exit 1; }
+systemctl is-active --quiet "jp-trial-rescue-$trial_id.timer" || { log 'Rescue timer is not armed.'; exit 1; }
+systemctl is-active --quiet xochitl || { log 'Xochitl is not active before the trial.'; exit 1; }
+[ -z "$(pidof tablet-trial)" ] || { log 'A tablet-trial process is already running.'; exit 1; }
+mkdir -m 700 -p "$dir/run" "$dir/cache" "$dir/config" "$dir/data"
+
+# Replaces the calling (sub)shell, so a backgrounded app's $! is the app itself and TERM reaches it.
+# The sbin directories are on PATH because the e-paper backend runs `devconfig serial_number_epd` through sh.
+# No QT_SCALE_FACTOR: libqsgepaper ignores the pixel ratio, so the app runs at the panel's native 1620 x 2160.
+app_env() {
+    # Preflight compiles the immutable shipped worksheet into this trial's private
+    # cache. A rejected reload may reuse a filename, so candidates bypass the cache.
+    case $1 in
+        Study.qml) qml_cache=QML_DISK_CACHE_PATH=$dir/cache/qml ;;
+        *) qml_cache=QML_DISABLE_DISK_CACHE=1 ;;
+    esac
+    shift
+    exec env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME="$dir" XDG_RUNTIME_DIR="$dir/run" XDG_CACHE_HOME="$dir/cache" \
+        XDG_CONFIG_HOME="$dir/config" XDG_DATA_HOME="$dir/data" LANG=en_US.UTF-8 "$qml_cache" \
+        QT_FORCE_STDERR_LOGGING=1 "$@"
+}
+
+log 'Offscreen self-test before touching Xochitl.'
+(app_env Study.qml "$(command -v timeout)" -s KILL 30 "$app" --selftest study-data.json Study.qml) >> "$dir/log" 2>&1 ||
+    { log 'Self-test failed.'; exit 1; }
+
+store_env=
+if [ "${store:-0}" = 1 ]; then
+    profile=${profile:-/home/root/japanese-paper/owner}
+    (umask 077; mkdir -p "$profile" && test -w "$profile") || { log 'Profile unavailable.'; exit 1; }
+    store_env=JP_STORE=$profile
+fi
+
+# --- Trial.
+log 'Stopping Xochitl.'
+stopped=1
+systemctl stop xochitl || { log 'Xochitl did not stop cleanly.'; exit 1; }
+n=0
+while [ -n "$(pidof xochitl)" ]; do
+    [ $n -ge 15 ] && { log 'Xochitl still running.'; exit 1; }
+    sleep 1
+    n=$((n + 1))
+done
+touch "$dir/stopped"
+sleep 1  # find -newer may compare whole seconds only
+result 'xochitl-stopped'
+
+marker_args=
+if [ -n "${marker:-}" ]; then
+    for ev in /sys/class/input/event*; do
+        [ "$(cat "$ev/device/name" 2>/dev/null)" = 'Elan marker input' ] && marker_args="--marker /dev/input/${ev##*/}"
+    done
+    [ -n "$marker_args" ] && marker_args="$marker_args --marker-map $marker" || log 'Marker device not found; touch only.'
+fi
+
+started=$(now)
+deadline=$((started + max_seconds + ${deadline_slack:-10}))
+end_at=$((started + max_seconds))  # the app's own time limit; every relaunch gets only what is left of it
+probation_seconds=${probation_seconds:-6}
+probation_stale=${probation_stale:-6}  # the app beats every 2 s
+reload_min_left=${reload_min_left:-90}
+selftest_seconds=${selftest_seconds:-30}
+qml=Study.qml prev_qml= gen=0 probation=0 nonce=
+beat= beat_at= launched= beats=0
+
+launch() {  # $1: the QML file. The beat file is cleared so a stale beat cannot vouch for the new process.
+    rm -f "$dir/beat"
+    beat= beat_at=$(now) launched=$(now) beats=0
+    # fast_ink is one allowlisted word or empty, so the unquoted expansion is one assignment or nothing.
+    # shellcheck disable=SC2086
+    (app_env "$1" $store_env ${fast_ink:+JP_FAST_INK=$fast_ink} "$app" --physical-display study-data.json "$1" \
+        --heartbeat "$dir/beat" --max-seconds "$((end_at - launched))" $marker_args) >> "$dir/log" 2>&1 &
+    app_pid=$!
+}
+
+status() {  # NONCE STATE DETAIL, replaced atomically so the Mac never reads half a line
+    printf '%s %s\n' "$nonce" "$*" > "$dir/reload.status.part" && mv -f "$dir/reload.status.part" "$dir/reload.status"
+    log "Reload $nonce: $*"
+}
+
+rollback() {  # $1: why. Back to the previous QML with a fresh page; a second failure ends the trial as usual.
+    log "$qml failed during probation: $1."
+    kill_app || return 1
+    wait "$app_pid" 2>/dev/null
+    status rolled-back "$qml $1; back on $prev_qml with fresh ink"
+    rm -f "$dir/$qml"
+    qml=$prev_qml prev_qml= probation=0
+    launch "$qml"
+}
+
+# Takes a request. Returns 0 when a candidate self-test was started.
+take_request() {
+    mv -f "$dir/reload" "$dir/reload.taken" 2>/dev/null || return 1
+    read -r nonce want < "$dir/reload.taken"
+    rm -f "$dir/reload.taken"
+    case $nonce in ''|*[!0-9A-Za-z-]*) nonce=invalid; status rejected bad request; return 1 ;; esac
+    case $want in ????????????????????????????????????????????????????????????????) ;;
+        *) status rejected bad hash; return 1 ;; esac
+    case $want in *[!0-9a-f]*) status rejected bad hash; return 1 ;; esac
+    t=$(now)
+    if [ -z "$beat" ]; then status rejected the app has not started yet; return 1; fi
+    if [ $((end_at - t)) -lt "$reload_min_left" ]; then
+        status rejected "only $((end_at - t)) s left; a reload needs $reload_min_left"; return 1
+    fi
+    cand=study-$((gen + 1)).qml
+    mv -f "$dir/next.qml" "$dir/$cand" 2>/dev/null || { status rejected no next.qml; return 1; }
+    size=$(wc -c < "$dir/$cand" | tr -d ' ')
+    [ "$size" -le 1048576 ] || { rm -f "$dir/$cand"; status rejected file over 1 MiB; return 1; }
+    got=$(sha256sum "$dir/$cand" | cut -d' ' -f1)
+    [ "$got" = "$want" ] || { rm -f "$dir/$cand"; status rejected hash mismatch; return 1; }
+    status checking offscreen self-test of $cand while the current app keeps running
+    (app_env "$cand" "$(command -v timeout)" -s KILL "$selftest_seconds" "$app" --selftest study-data.json "$cand") \
+        >> "$dir/log" 2>&1 &
+    selftest_pid=$!
+    return 0
+}
+
+rm -f "$dir/beat" "$dir/reload" "$dir/next.qml"
+log "Starting the app at the native panel scale, refresh ${fast_ink:-standard}."
+launch "$qml"
+reason=
+while :; do
+    if ! app_alive; then
+        wait "$app_pid"
+        code=$?
+        if [ "$probation" = 1 ] && [ "$code" != 0 ] && [ "$code" != 11 ]; then
+            rollback "exited with code $code"
+            continue
+        fi
+        log "App exited with code $code."
+        result "app-exit $code"
+        [ "$code" = 10 ] && log 'The panel did not report native scale; nothing was retried.'
+        break
+    fi
+    sleep 1
+    t=$(now)
+    current=$(cat "$dir/beat" 2>/dev/null)
+    if [ "$current" != "$beat" ]; then beat=$current; beat_at=$t; beats=$((beats + 1)); fi
+    if [ "${portable:-0}" = 1 ] && [ -e "$dir/detached" ]; then
+        evtest --query /dev/input/by-path/platform-gpio-hall-sensors-event EV_SW SW_LID
+        if [ "$?" = 10 ]; then reason='cover closed'; break; fi
+    fi
+    if [ -e "$dir/stop" ]; then reason='stop requested'
+    elif ! lease_fresh; then reason='Mac lease expired (USB or Mac lost)'; lease_lost=1
+    elif [ "$t" -ge "$deadline" ]; then reason='time limit'
+    elif [ -z "$beat" ] && [ $((t - launched)) -gt "$start_grace" ] && [ "$probation" = 0 ]; then
+        reason='no heartbeat after start'
+    elif [ -n "$beat" ] && [ $((t - beat_at)) -gt "$beat_max" ] && [ "$probation" = 0 ]; then
+        reason='heartbeat stale (hang)'
+    fi
+    [ -n "$reason" ] && break
+
+    # During probation the checks below replace the two heartbeat checks above, with a rollback.
+    if [ "$probation" = 1 ]; then
+        if [ "$beats" -ge 3 ] && [ $((t - launched)) -ge "$probation_seconds" ]; then
+            probation=0
+            rm -f "$dir/$prev_qml"; prev_qml=
+            status ok "running $qml"
+        elif [ -z "$beat" ] && [ $((t - launched)) -gt "$start_grace" ]; then
+            rollback 'gave no heartbeat' || { reason='app did not stop for rollback'; break; }
+        elif [ -n "$beat" ] && [ $((t - beat_at)) -gt "$probation_stale" ]; then
+            rollback 'stopped beating (hang)' || { reason='app did not stop for rollback'; break; }
+        fi
+    elif [ -n "$selftest_pid" ]; then
+        if ! kill -0 "$selftest_pid" 2>/dev/null; then
+            wait "$selftest_pid"
+            code=$?
+            selftest_pid=
+            cand=study-$((gen + 1)).qml
+            if [ "$code" != 0 ]; then
+                rm -f "$dir/$cand"
+                status rejected "self-test of $cand failed with code $code; the app and its ink were not touched"
+            elif [ $((end_at - t)) -lt $((reload_min_left - selftest_seconds)) ]; then
+                rm -f "$dir/$cand"
+                status rejected "self-test passed but only $((end_at - t)) s are left"
+            else
+                status restarting "on $cand; the ink of $qml is discarded as requested"
+                kill_app || { reason='app did not stop for reload'; break; }
+                wait "$app_pid" 2>/dev/null
+                gen=$((gen + 1)) prev_qml=$qml qml=$cand probation=1
+                launch "$qml"
+            fi
+        fi
+    elif [ -e "$dir/reload" ]; then
+        take_request
+    fi
+done
+if [ -n "$reason" ]; then
+    log "Ending the app: $reason."
+    result "ended $reason"
+fi
+exit 0

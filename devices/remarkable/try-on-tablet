@@ -1,0 +1,211 @@
+#!/bin/sh
+# Try the interactive Study worksheet on the Paper Pro's physical display, over USB (or JP_TRANSPORT=wifi).
+#
+#   devices/remarkable/try-on-tablet               read-only checks and a local build; the tablet is not changed
+#   devices/remarkable/try-on-tablet --go          run the trial (stops Xochitl until Exit to notebooks)
+#   options: --minutes N (default 10, at most 60)   --marker [auto|swap|noswap[,flipx][,flipy]]
+#   JP_FAST_INK=pen uses native color for navigation and the Pen waveform for handwriting
+#   JP_FAST_INK=1|ui|mono|animation picks another fast refresh; JP_FAST_INK=0 keeps the standard one
+#
+# --portable enables saves and Marker, and releases the Mac after the first healthy heartbeat.
+# --save keeps owner progress and ink under /home/root/japanese-paper/owner.
+# The program is staged in a private /tmp/jp-trial.XXXXXX directory on the tablet (tmpfs) and removed.
+# Nothing is installed and no settings change. The supervisor and its rescue timer are transient systemd
+# units, so they disappear on reboot. Recovery does not depend on this Mac:
+#   - Exit to notebooks, a crash, a hang (stale heartbeat) or the time limit ends the app on the tablet;
+#   - this script renews a lease every few seconds; if the link or the Mac is lost, the tablet restores after 30 s;
+#   - a separate timer stops the supervisor and starts Xochitl if all of that fails.
+# Ctrl-C here asks the tablet to end the trial. Notebooks are never opened: the app's HOME is the temporary directory.
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../.." && pwd)
+. "$here/tablet-link"
+cache=${JP_CACHE:-$HOME/Library/Caches/polyink}
+want_release='6.0.112 3.29.1.0'
+want_model='reMarkable Ferrari'
+want_qt=libQt6Core.so.6.10.3
+epaper_sha=4ae29ed44abe03acfa149f1a7567c3804849c9ee08f24423f20058d7586af71e
+min_battery=30
+lease_max=30
+
+rescue_command() {
+    # Stopping the supervisor unit kills its whole cgroup, including the app, before Xochitl starts.
+    echo "systemctl stop jp-trial-$1.service; systemctl is-active --quiet xochitl || systemctl start xochitl"
+}
+
+go=0 minutes=10 marker= store=0 portable=0
+while [ $# -gt 0 ]; do
+    case $1 in
+        --go) go=1 ;;
+        --save) store=1 ;;
+        --portable) store=1; portable=1; marker=auto ;;
+        --minutes) minutes=$2; shift ;;
+        --marker)
+            marker=auto
+            case ${2:-} in auto|swap*|noswap*|flip*) marker=$2; shift ;; esac ;;
+        --print-rescue) rescue_command "$2"; exit 0 ;;
+        *) sed -n '2,9p' "$0" >&2; exit 2 ;;
+    esac
+    shift
+done
+case $minutes in ''|*[!0-9]*) echo 'Minutes must be a whole number.' >&2; exit 2 ;; esac
+[ "$minutes" -ge 1 ] && [ "$minutes" -le 60 ] || { echo 'Minutes must be 1 to 60.' >&2; exit 2; }
+case $marker in ''|auto|swap|noswap|swap,*|noswap,*|auto,*|flipx|flipy|flipx,flipy) ;;
+    *) echo "Unknown Marker map: $marker" >&2; exit 2 ;; esac
+max_seconds=$((minutes * 60))
+# Checked before the build and before anything reaches the tablet. Only these exact words travel in trial.conf.
+fast_ink=${JP_FAST_INK-pen}
+case $fast_ink in
+    ''|0) fast_ink= ;;
+    1|ui|text-pen|pen|mono|animation) ;;
+    *) echo "Unknown JP_FAST_INK value; use pen (default), text-pen, ui, mono or animation, or 0 for the standard refresh." >&2
+       exit 2 ;;
+esac
+
+rsh() { tablet_ssh "$@"; }
+need() { [ "$1" = "$2" ] || { echo "Check failed: $3 is '$1', expected '$2'." >&2; exit 1; }; }
+
+# --- Host
+need "$(uname -s) $(uname -m)" 'Darwin arm64' 'host'
+[ -f "$key" ] || { echo "Missing SSH key $key." >&2; exit 1; }
+ssh-keygen -F 10.11.99.1 >/dev/null || { echo 'No known host key for 10.11.99.1.' >&2; exit 1; }
+
+# --- Build and data, before anything touches the tablet
+bin=$("$here/build-tablet-probe" tablet-trial)
+data=$cache/build/study-data.json
+"$root/.venv/bin/python" "$root/demo/study.py" --export "$data"
+
+# --- Tablet, read only
+tablet_preflight
+facts=$(rsh '. /etc/os-release; echo "$VERSION_ID $IMG_VERSION"; cat /proc/device-tree/model | tr -d "\0"; echo
+    readlink /usr/lib/libQt6Core.so.6; sha256sum /usr/lib/plugins/platforms/libepaper.so | cut -d" " -f1
+    systemctl is-active xochitl; pidof xochitl | wc -w; cat /sys/class/power_supply/max1726x_battery/capacity
+    pidof tablet-trial | wc -w; systemctl list-units --all --no-legend "jp-trial*" | wc -l
+    ls -d /tmp/jp-trial.* 2>/dev/null | wc -l; command -v systemd-run; findmnt -n -o FSTYPE /tmp 2>/dev/null ||
+    grep " /tmp " /proc/mounts | cut -d" " -f3; (PATH=/usr/sbin:/usr/bin:/sbin:/bin; command -v devconfig) || echo none')
+line() { echo "$facts" | sed -n "$1p" | tr -d ' '; }
+need "$(echo "$facts" | sed -n 1p)" "$want_release" 'firmware'
+need "$(echo "$facts" | sed -n 2p)" "$want_model" 'model'
+need "$(line 3)" "$want_qt" 'Qt'
+need "$(line 4)" "$epaper_sha" 'libepaper.so sha256'
+need "$(line 5)" active 'Xochitl state'
+need "$(line 6)" 1 'Xochitl process count'
+battery=$(line 7)
+[ "$battery" -ge "$min_battery" ] || { echo "Battery at $battery%; charge to $min_battery% first." >&2; exit 1; }
+need "$(line 8)" 0 'running tablet-trial processes'
+need "$(line 9)" 0 'jp-trial units'
+need "$(line 10)" 0 'leftover /tmp/jp-trial directories'
+need "$(line 11)" /usr/bin/systemd-run 'systemd-run'
+need "$(line 12)" tmpfs '/tmp filesystem'
+xochitl_before=$(rsh 'pidof xochitl')
+# Informational: the e-paper backend shells out to devconfig, which the first trial could not find on PATH.
+echo "Tablet: $want_model, $want_release, $want_qt, battery $battery%, Xochitl pid $xochitl_before, devconfig $(line 13)."
+
+if [ "$go" = 0 ]; then
+    echo "Checks passed. The tablet was not changed. Run with --go to use the display for up to $minutes minutes."
+    exit 0
+fi
+
+# --- Stage
+dir=$(rsh 'mktemp -d /tmp/jp-trial.XXXXXX')
+case $dir in
+    /tmp/jp-trial.??????) ;;
+    *) echo "Unexpected temporary directory: $dir" >&2; exit 1 ;;
+esac
+id=${dir#/tmp/jp-trial.}
+supervising=0
+cleanup() {
+    [ "$supervising" = 1 ] && return 0
+    rsh "rm -rf -- '$dir'; test ! -e '$dir'" && echo "Removed $dir" || echo "Could not confirm removal of $dir" >&2
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+rsh "cat > '$dir/tablet-trial' && chmod 700 '$dir/tablet-trial'" < "$bin"
+rsh "cat > '$dir/study-data.json'" < "$data"
+. "$here/study-components"
+stage_study_components
+rsh "cat > '$dir/tablet-trial-run'" < "$here/tablet-trial-run"
+printf 'trial_id=%s\nmax_seconds=%s\nlease_max=%s\nbeat_max=20\nstart_grace=40\nwant_release=%s\nmarker=%s\nfast_ink=%s\nstore=%s\nportable=%s\n' \
+    "$id" "$max_seconds" "$lease_max" "'$want_release'" "$marker" "'$fast_ink'" "$store" "$portable" | rsh "cat > '$dir/trial.conf'"
+local_sums=$(cd "$cache/build" && shasum -a 256 tablet-trial study-data.json | cut -d' ' -f1
+    for component in $study_components; do shasum -a 256 "$(study_component_path "$component")"; done | cut -d' ' -f1
+    shasum -a 256 "$here/tablet-trial-run" | cut -d' ' -f1)
+remote_sums=$(rsh "cd '$dir' && sha256sum tablet-trial study-data.json $study_components tablet-trial-run | cut -d' ' -f1")
+need "$remote_sums" "$local_sums" 'staged file hashes'
+
+# --- Arm the rescue timer, then start the supervisor. The supervisor refuses to stop Xochitl without the timer.
+n=1
+rsh "echo $n > '$dir/lease'"
+rsh "systemd-run --quiet --collect --unit=jp-trial-rescue-$id --on-active=$((max_seconds + 180)) \
+    --timer-property=AccuracySec=1s /bin/sh -c '$(rescue_command "$id")'"
+supervising=1
+trap 'rsh "touch $dir/stop" 2>/dev/null || true; echo "Asked the tablet to end the trial."' INT TERM
+rsh "systemd-run --quiet --collect --unit=jp-trial-$id -p RuntimeMaxSec=$((max_seconds + 60)) \
+    -p TimeoutStopSec=60 /bin/sh '$dir/tablet-trial-run' '$dir'"
+if [ -n "$fast_ink" ]; then echo "Refresh: fast ($fast_ink) requested; the log says whether the app applied it."
+else echo 'Refresh: standard.'; fi
+if [ "$portable" = 1 ]; then
+    echo "Starting Study. Keep the cable connected until the library appears."
+    # Only hand over after the supervisor confirms a healthy app. The independent rescue
+    # timer, heartbeat and deadline remain armed for the entire detached session.
+    while [ "$n" -lt 65 ]; do
+        n=$((n + 1))
+        state=$(rsh "cd '$dir' || exit 1; echo $n > lease
+            if [ -s result ] && grep -qx done result; then tail -20 log; echo failed
+            elif [ -s beat ] && [ \"\$(cat beat)\" -ge 2 ] && [ -e stopped ] && pidof tablet-trial >/dev/null; then
+                touch detached; echo ready
+            else echo starting; fi") || { sleep 1; continue; }
+        case "$state" in
+            ready) echo "Study is ready. You may unplug. Tap Exit to notebooks to return. The session ends automatically after $minutes min."; exit 0 ;;
+            *failed) echo "$state" >&2; supervising=0; exit 1 ;;
+        esac
+        sleep 1
+    done
+    rsh "touch '$dir/stop'"
+    echo "No healthy launch confirmed. Requested notebook recovery." >&2
+    exit 1
+fi
+echo "Trial $id started. Tap Exit to notebooks on the tablet to finish. Ctrl-C here also ends it."
+reload=devices/remarkable/reload-study; [ "$transport" = usb ] || reload="JP_TRANSPORT=$transport $reload"
+echo "To load an edited Study.qml without leaving the trial: $reload --discard-ink (the page's ink is lost)."
+
+# --- Renew the lease and show the log until the supervisor reports done
+shown=0 failures=0
+while :; do
+    n=$((n + 1))
+    if out=$(rsh "echo $n > '$dir/lease'; total=\$(cat '$dir/log' 2>/dev/null | wc -l); echo \$total
+            sed -n '$((shown + 1)),'\$total'p' '$dir/log' 2>/dev/null; echo @@result@@; cat '$dir/result' 2>/dev/null"); then
+        failures=0
+        new=${out%%@@result@@*}
+        shown=$(echo "$new" | sed -n 1p | tr -d ' ')
+        echo "$new" | sed '1d;/^$/d'
+        case ${out#*@@result@@} in *done*) break ;; esac
+        rsh "systemctl is-active --quiet jp-trial-$id.service" || {
+            rsh "test -e '$dir/result'" || { echo 'Supervisor ended without a result.' >&2; break; }; }
+    else
+        failures=$((failures + 1))
+        [ $failures -ge 10 ] && { echo 'Lost the tablet. It restores Xochitl by itself after the lease expires.' >&2; exit 1; }
+    fi
+    sleep 3
+done
+
+# --- Verify the tablet is back to normal
+supervising=0
+trap cleanup EXIT
+n=0
+while [ "$(rsh 'systemctl list-units --all --no-legend "jp-trial*" | wc -l' | tr -d ' ')" != 0 ] && [ $n -lt 10 ]; do
+    sleep 1; n=$((n + 1))
+done
+echo '--- result'
+rsh "cat '$dir/result'"
+rsh "grep -qx xochitl-active '$dir/result' && grep -qx 'notes-changed 0' '$dir/result'" ||
+    { echo 'The trial did not run or did not restore cleanly; see the log and result above.' >&2; exit 1; }
+after=$(rsh 'echo "$(systemctl is-active xochitl) $(pidof xochitl)"; pidof tablet-trial | wc -w
+    systemctl list-units --all --no-legend "jp-trial*" | wc -l')
+echo "$after"
+need "$(echo "$after" | sed -n 1p | cut -d' ' -f1)" active 'Xochitl after the trial'
+need "$(echo "$after" | sed -n 2p | tr -d ' ')" 0 'tablet-trial processes after the trial'
+need "$(echo "$after" | sed -n 3p | tr -d ' ')" 0 'jp-trial units after the trial'
+echo "Xochitl back with pid $(echo "$after" | sed -n 1p | cut -d' ' -f2) (was $xochitl_before)."

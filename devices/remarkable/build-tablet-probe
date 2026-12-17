@@ -1,0 +1,85 @@
+#!/bin/sh
+# Cross-build tablet-probe.cpp (default), tablet-study.cpp or tablet-trial.cpp from this directory for the Paper Pro
+# (OS 6.0.112, Qt 6.10.3) on an arm64 Mac. Usage: devices/remarkable/build-tablet-probe [tablet-probe|tablet-study|tablet-trial]
+# Uses the official firmware-matched SDK sysroot, Apple clang to compile and Zig's ld.lld to link.
+# Nothing is installed system-wide; everything lives in the cache directory.
+set -eu
+
+cache=${JP_CACHE:-$HOME/Library/Caches/polyink}
+sdk_sh=$cache/remarkable-production-image-6.0.112-ferrari-public-aarch64-toolchain.sh
+sdk_sha=83127c0bcfe69265aabec378190dbe36e9903dd2986c0c17093fbd24901d1efc
+sdk_dir=$cache/sdk-6.0.112
+sys=$sdk_dir/sysroots/cortexa53-crypto-remarkable-linux
+gcc_ver=16.2.0
+zig_dir=$cache/zig-0.14.1
+zig_whl=$cache/ziglang-0.14.1-py3-none-macosx_12_0_arm64.whl
+zig_sha=eae7d46746b8e80a4d1a8369b09f7a6aace973ee39207b1b63cfb6bb086e84dc
+zig_url=https://files.pythonhosted.org/packages/16/a8/6989b2d0f61f6b33ec7f711b48089fc9d1a53787ce657e81b0b941d22f59/ziglang-0.14.1-py3-none-macosx_12_0_arm64.whl
+name=${1:-tablet-probe}
+case $name in
+    tablet-probe) qt_libs='-lQt6Qml -lQt6Core' ;;
+    tablet-study|tablet-trial) qt_libs='-lQt6Quick -lQt6Qml -lQt6Gui -lQt6Core' ;;
+    *) echo "Unknown target: $name" >&2; exit 2 ;;
+esac
+src=$(cd "$(dirname "$0")" && pwd)/$name.cpp
+out=$cache/build
+bin=$out/$name
+
+check_sha() { [ "$(shasum -a 256 "$1" | cut -d' ' -f1)" = "$2" ]; }
+
+# 1. Target sysroot only, extracted once from the verified installer.
+if [ ! -f "$sdk_dir/.extracted" ]; then
+    [ -f "$sdk_sh" ] || { echo "Missing SDK installer: $sdk_sh" >&2; exit 1; }
+    check_sha "$sdk_sh" "$sdk_sha" || { echo 'SDK installer hash mismatch.' >&2; exit 1; }
+    # The installer's payload follows the "MARKER:" line; it must be a zstd stream.
+    line=$(grep -na -m1 '^MARKER:$' "$sdk_sh" | cut -d: -f1)
+    offset=$(($(head -n "$line" "$sdk_sh" | wc -c) + 1))
+    [ "$(tail -c +"$offset" "$sdk_sh" | head -c 4 | xxd -p)" = 28b52ffd ] || {
+        echo 'SDK payload is not zstd where expected.' >&2; exit 1; }
+    rm -rf "$sdk_dir" && mkdir -p "$sdk_dir"
+    tail -c +"$offset" "$sdk_sh" | zstd -dc |
+        tar x -C "$sdk_dir" ./sysroots/cortexa53-crypto-remarkable-linux
+    touch "$sdk_dir/.extracted"
+fi
+
+# 2. Zig (for ld.lld), from the pinned PyPI wheel.
+zig=$zig_dir/ziglang/zig
+if [ ! -x "$zig" ]; then
+    if [ ! -f "$zig_whl" ] || ! check_sha "$zig_whl" "$zig_sha"; then
+        curl -fL --progress-bar --retry 5 -C - -o "$zig_whl" "$zig_url"
+        check_sha "$zig_whl" "$zig_sha" || { echo 'Zig wheel hash mismatch.' >&2; exit 1; }
+    fi
+    rm -rf "$zig_dir" && mkdir -p "$zig_dir"
+    unzip -q "$zig_whl" 'ziglang/*' -d "$zig_dir"
+    chmod +x "$zig"
+fi
+
+# 3. Compile against the SDK's glibc, libstdc++ and Qt headers. The versioned QtGui directory holds
+#    qpa/qwindowsysteminterface.h, which tablet-trial's self-test uses to inject touch.
+mkdir -p "$out"
+gcc_lib=$sys/usr/lib/aarch64-remarkable-linux/$gcc_ver
+clang++ --target=aarch64-linux-gnu --sysroot="$sys" -nostdinc++ \
+    -isystem "$sys/usr/include/c++/$gcc_ver" \
+    -isystem "$sys/usr/include/c++/$gcc_ver/aarch64-remarkable-linux" \
+    -isystem "$sys/usr/include" \
+    -isystem "$sys/usr/include/QtGui/6.10.3" \
+    -ffile-prefix-map="$sys"= -ffile-prefix-map="$(dirname "$src")"=devices/remarkable \
+    -std=c++17 -O2 -fPIE -mcpu=cortex-a53 -Wall -Wextra -Werror \
+    -c "$src" -o "$out/$name.o"
+
+# 4. Link with the SDK's CRT objects and libraries (no Zig libc).
+"$zig" ld.lld --sysroot="$sys" -m aarch64linux -pie \
+    --dynamic-linker /lib/ld-linux-aarch64.so.1 \
+    --eh-frame-hdr --hash-style=gnu -z relro -z now --build-id --strip-debug \
+    -L"$sys/usr/lib" -L"$sys/lib" -L"$gcc_lib" \
+    "$sys/usr/lib/Scrt1.o" "$sys/usr/lib/crti.o" "$gcc_lib/crtbeginS.o" \
+    "$out/$name.o" \
+    $qt_libs -lstdc++ -lm -lgcc_s -lgcc -lc \
+    "$gcc_lib/crtendS.o" "$sys/usr/lib/crtn.o" \
+    -o "$bin"
+
+# 5. Sanity: AArch64 PIE, correct interpreter, bare sonames, no RUNPATH into the Mac.
+file "$bin" | grep -q 'ELF 64-bit LSB pie executable, ARM aarch64' || { file "$bin" >&2; exit 1; }
+strings "$bin" | grep -qx /lib/ld-linux-aarch64.so.1 || { echo 'Interpreter missing.' >&2; exit 1; }
+if strings "$bin" | grep -q "$cache"; then echo 'Binary references the Mac cache.' >&2; exit 1; fi
+echo "$bin"

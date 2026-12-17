@@ -1,0 +1,112 @@
+[
+  {
+    "title": "Read and write kana",
+    "goal": "Read hiragana and katakana in real words, with です and が sentences.",
+    "lessons": [
+      "hira-a",
+      "hira-ka",
+      "vocab-first-words",
+      "hira-sa",
+      "vocab-s-words",
+      "phrases-first",
+      "checkpoint-01",
+      "hira-ta",
+      "grammar-voicing",
+      "grammar-describe",
+      "sentences-first",
+      "hira-na",
+      "vocab-animals-body",
+      "hira-ha",
+      "hira-ma",
+      "vocab-people-nature",
+      "checkpoint-02",
+      "hira-ya-wa",
+      "grammar-small-kana",
+      "hira-ra",
+      "hira-n-voiced",
+      "vocab-things",
+      "grammar-wa-desu",
+      "sentences-this-is",
+      "checkpoint-03",
+      "kata-a",
+      "kata-ka",
+      "kata-sa",
+      "kata-ta",
+      "kata-na",
+      "vocab-loanwords-1",
+      "checkpoint-04",
+      "kata-ha",
+      "kata-ma",
+      "kata-ya-wa",
+      "kata-ra",
+      "kata-n-voiced",
+      "vocab-loanwords-2",
+      "checkpoint-05"
+    ]
+  },
+  {
+    "title": "First kanji and actions",
+    "goal": "Write numbers, days and place kanji, and talk about your week.",
+    "lessons": [
+      "kanji-numbers-1",
+      "kanji-numbers-2",
+      "kanji-days-1",
+      "kanji-nature",
+      "vocab-weekdays",
+      "grammar-particles",
+      "checkpoint-06",
+      "kanji-size-place",
+      "grammar-masu",
+      "vocab-verbs",
+      "sentences-days",
+      "checkpoint-07"
+    ]
+  },
+  {
+    "title": "Is, isn't, was",
+    "goal": "Say what is, isn't, was and wasn't, and read a short introduction.",
+    "lessons": [
+      "kanji-school",
+      "grammar-noun-past",
+      "vocab-describe",
+      "grammar-i-adj",
+      "grammar-na-adj",
+      "reading-classmate",
+      "checkpoint-08"
+    ]
+  },
+  {
+    "title": "Where, who and how",
+    "goal": "Say where things are, ask who, when and how much, and read a message.",
+    "lessons": [
+      "kanji-position",
+      "vocab-rooms",
+      "grammar-aru-iru",
+      "reading-room",
+      "checkpoint-09",
+      "kanji-verbs",
+      "vocab-town",
+      "grammar-verb-particles",
+      "grammar-questions",
+      "reading-message",
+      "checkpoint-10"
+    ]
+  },
+  {
+    "title": "Time, numbers and requests",
+    "goal": "Tell the time, count and pay, then ask, permit and request politely.",
+    "lessons": [
+      "kanji-time",
+      "vocab-day",
+      "grammar-time",
+      "grammar-counters",
+      "reading-cafe",
+      "checkpoint-11",
+      "vocab-verbs-2",
+      "grammar-te-form",
+      "grammar-requests",
+      "reading-note",
+      "checkpoint-12"
+    ]
+  }
+]

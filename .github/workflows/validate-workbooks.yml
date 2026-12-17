@@ -1,0 +1,18 @@
+name: Validate workbooks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate community workbooks
+        run: python3 tools/workbook.py examples/*/workbook.json workbooks/*/workbook.json
+      - name: Rebuild Japanese lessons
+        run: |
+          python3 workbooks/japanese-n5/generator/course.py
+          git diff --exit-code -- workbooks/japanese-n5/

@@ -1,0 +1,332 @@
+#!/bin/sh
+# Recovery and reload tests for devices/remarkable/tablet-trial-run on the Mac, with mock systemctl, pidof, timeout and app.
+# devices/remarkable/reload-study runs against the mock supervisor through a fake ssh. Nothing here reaches the tablet. Runs every case under sh and bash.
+# Usage: devices/remarkable/test-trial-recovery [shell ...]
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+runner=$here/tablet-trial-run
+reloader=$here/reload-study
+shells=${*:-sh bash}
+base=$(mktemp -d "${TMPDIR:-/tmp}/jp-recovery.XXXXXX")
+trap 'pkill -f "$base" 2>/dev/null || true; rm -rf "$base"' EXIT
+pass=0
+
+setup() {
+    M=$base/$1
+    D=$M/jp-trial.ABC123
+    mkdir -p "$M/bin" "$M/apps" "$M/notes" "$D"
+    echo active > "$M/xochitl"
+    echo active > "$M/timer"
+    printf 'VERSION_ID=6.0.112\nIMG_VERSION=3.29.1.0\n' > "$M/os-release"
+    echo "$2" > "$M/mode"
+    : > "$M/out"
+    cat > "$D/trial.conf" <<EOF
+trial_id=T1
+max_seconds=8
+deadline_slack=1
+lease_max=3
+beat_max=3
+start_grace=3
+want_release='6.0.112 3.29.1.0'
+marker=
+osrel=$M/os-release
+notes=$M/notes
+${3:-}
+EOF
+    : > "$D/study-data.json"; : > "$D/Study.qml"
+
+    # systemctl: xochitl and the rescue timer as state files. Stopping the supervisor unit kills its
+    # cgroup like systemd does (TERM, then KILL). Starting Xochitl while an app lives is flagged.
+    cat > "$M/bin/systemctl" <<EOF
+#!/bin/sh
+M=$M
+echo "[systemctl \$*]"
+alive() { for f in "\$M"/apps/*; do [ -e "\$f" ] && kill -0 "\${f##*/}" 2>/dev/null && return 0; done; return 1; }
+q=0; [ "\${2:-}" = --quiet ] && { q=1; set -- "\$1" "\$3"; }
+case "\$1 \$2" in
+    'is-active xochitl') s=\$(cat "\$M/xochitl"); [ \$q = 1 ] || echo "\$s"; [ "\$s" = active ] ;;
+    'is-active jp-trial-rescue-T1.timer') [ "\$(cat "\$M/timer")" = active ] ;;
+    'stop xochitl') [ -e "\$M/stop-fails" ] && exit 1; echo inactive > "\$M/xochitl" ;;
+    'start xochitl')
+        alive && echo '[START WHILE APP ALIVE]'
+        echo x >> "\$M/starts"
+        [ -e "\$M/start-fails" ] && exit 1
+        echo active > "\$M/xochitl" ;;
+    'stop jp-trial-rescue-T1.timer') echo inactive > "\$M/timer" ;;
+    'stop jp-trial-T1.service')
+        r=\$(cat "\$M/runner.pid")
+        kill -TERM "\$r" 2>/dev/null
+        for f in "\$M"/apps/*; do [ -e "\$f" ] && kill -TERM "\${f##*/}" 2>/dev/null; done
+        n=0; while kill -0 "\$r" 2>/dev/null && [ \$n -lt 20 ]; do sleep 0.5; n=\$((n + 1)); done
+        kill -KILL "\$r" 2>/dev/null
+        for f in "\$M"/apps/*; do [ -e "\$f" ] && kill -KILL "\${f##*/}" 2>/dev/null; done
+        sleep 0.3 ;;
+    *) echo "[unexpected systemctl \$*]"; exit 1 ;;
+esac
+EOF
+    cat > "$M/bin/pidof" <<EOF
+#!/bin/sh
+M=$M
+case \$1 in
+    xochitl) [ "\$(cat "\$M/xochitl")" = active ] && echo 345 ;;
+    tablet-trial) out=; for f in "\$M"/apps/*; do [ -e "\$f" ] && kill -0 "\${f##*/}" 2>/dev/null && out="\$out \${f##*/}"; done
+        [ -n "\$out" ] && echo \$out ;;
+esac
+EOF
+    printf '#!/bin/sh\nshift 3\nexec "$@"\n' > "$M/bin/timeout"
+    printf '#!/bin/sh\nexec shasum -a 256 "$@"\n' > "$M/bin/sha256sum"
+
+    # The app: behaviour chosen by the case, heartbeat as the real launcher writes it.
+    cat > "$D/tablet-trial" <<EOF
+#!/bin/sh
+M=$M
+mode=\$(cat "\$M/mode")
+# Reload candidates choose their behaviour by content.
+grep -q MOCK-SELFTEST-FAILS "\$3" && [ "\$1" = --selftest ] && exit 6
+grep -q MOCK-SLOW-SELFTEST "\$3" && [ "\$1" = --selftest ] && exec sleep 30
+grep -q MOCK-CRASH "\$3" && mode=crash
+grep -q MOCK-NOBEAT "\$3" && mode=nobeat
+grep -q MOCK-HANG "\$3" && mode=hang
+[ "\$1" = --selftest ] && { [ "\$mode" = selftest-fails ] && exit 6; exit 0; }
+touch "\$M/apps/\$\$"
+echo "app \$* scale=\${QT_SCALE_FACTOR:-unset} path=\$PATH"
+beat=; while [ \$# -gt 0 ]; do [ "\$1" = --heartbeat ] && beat=\$2; shift; done
+n=0
+pulse() { n=\$((n + 1)); echo \$n > "\$beat"; }
+case \$mode in
+    exit0) pulse; sleep 1; pulse; exit 0 ;;
+    crash) pulse; exit 1 ;;
+    scale) pulse; exit 10 ;;
+    hang) pulse; while :; do sleep 1; done ;;
+    nobeat) while :; do sleep 1; done ;;
+    stubborn) trap '' TERM; while :; do pulse; sleep 1; done ;;
+    *) while :; do pulse; sleep 1; done ;;
+esac
+EOF
+    chmod +x "$M/bin/"* "$D/tablet-trial"
+}
+
+lease() {  # renew the lease every second, for $1 seconds
+    ( n=0; while [ $n -lt "$1" ] && [ ! -e "$M/lease-stop" ]; do n=$((n + 1)); echo $n > "$D/lease"; sleep 1; done ) &
+}
+
+wait_for_app() {
+    n=0
+    until [ -s "$D/beat" ]; do
+        sleep 0.25; n=$((n + 1))
+        [ "$n" -lt 80 ] || fail 'app did not produce its first heartbeat'
+    done
+}
+
+start_runner() {
+    JP_PATH=$M/bin:/usr/bin:/bin $shell "$runner" "$D" >> "$M/out" 2>&1 &
+    echo $! > "$M/runner.pid"
+}
+
+wait_runner() {
+    r=$(cat "$M/runner.pid"); n=0
+    while kill -0 "$r" 2>/dev/null; do
+        sleep 0.5; n=$((n + 1))
+        [ $n -lt 60 ] || { echo "$case: runner did not finish" >&2; cat "$M/out" >&2; exit 1; }
+    done
+    touch "$M/lease-stop"
+}
+
+fail() { echo "FAIL [$shell] $case: $*" >&2; echo '--- output' >&2; cat "$M/out" >&2; exit 1; }
+# The supervisor's output, its result file and the app's log (removed with the directory when the Mac is lost).
+all() { cat "$M/out" "$D/result" "$D/log" 2>/dev/null; }
+has() { all | grep -qF -- "$1" || fail "missing '$1'"; }
+lacks() { ! all | grep -qF -- "$1" || fail "unexpected '$1'"; }
+before() {  # $1 appears before $2 in the combined output
+    a=$(grep -nF -- "$1" "$M/out" | head -n 1 | cut -d: -f1); b=$(grep -nF -- "$2" "$M/out" | head -n 1 | cut -d: -f1)
+    [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ] || fail "'$1' not before '$2'"
+}
+restored() {
+    [ "$(cat "$M/xochitl")" = active ] || fail 'Xochitl not active'
+    [ -z "$("$M/bin/pidof" tablet-trial)" ] || fail 'app still alive'
+    [ "$(cat "$M/timer")" = inactive ] || fail 'rescue timer left armed'
+    has 'App confirmed gone.'
+    before '[systemctl is-active --quiet jp-trial-rescue-T1.timer]' '[systemctl stop xochitl]'
+    before '[systemctl stop xochitl]' 'App confirmed gone.'
+    before 'App confirmed gone.' '[systemctl start xochitl]'
+    lacks 'START WHILE APP ALIVE'
+    [ "$(wc -l < "$M/starts" | tr -d ' ')" = 1 ] || fail 'Xochitl not started exactly once'
+}
+untouched() {
+    lacks '[systemctl stop xochitl]'
+    lacks '[systemctl start xochitl]'
+    [ "$(cat "$M/xochitl")" = active ] || fail 'Xochitl state changed'
+}
+ok() { pass=$((pass + 1)); echo "ok [$shell] $case"; }
+
+trial() {  # case mode lease-seconds [extra trial.conf lines]
+    case=$1; setup "$shell-$1" "$2" "${4:-}"; lease "$3"; start_runner
+}
+
+# Reload: a longer trial, short probation. devices/remarkable/reload-study talks to it through a fake ssh that runs the
+# remote command here, so the whole Mac-side protocol is exercised against the mock supervisor.
+reload_conf='max_seconds=60
+reload_min_left=20
+probation_seconds=2
+start_grace=3'
+reload_trial() {  # case [extra conf]
+    trial "$1" forever 90 "$reload_conf${2:+
+$2}"
+    printf '#!/bin/sh\neval "cmd=\\${$#}"\nexec sh -c "$cmd"\n' > "$M/bin/ssh"; chmod +x "$M/bin/ssh"
+    : > "$M/key"
+    n=0; until [ -s "$D/beat" ]; do sleep 0.5; n=$((n + 1)); [ $n -lt 20 ] || fail 'app did not start'; done
+}
+reload() {  # QML-content [name]; reload-study's output goes to $M/NAME.out (default reload.out), its code is returned
+    printf 'Window {}\n%s\n' "$1" > "$M/${2:-reload}.qml"
+    PATH=$M/bin:$PATH JP_SSH_KEY=$M/key JP_TRIAL_ROOT=$M JP_STUDY_QML=$M/${2:-reload}.qml JP_RELOAD_WAIT=30 \
+        $shell "$reloader" --discard-ink > "$M/${2:-reload}.out" 2>&1
+}
+said() { grep -qF -- "$1" "$M/reload.out" || { cat "$M/reload.out" >&2; fail "reload-study did not say '$1'"; }; }
+apps() { "$M/bin/pidof" tablet-trial || true; }
+one_app() {  # the relaunched app may take a moment to appear
+    n=0; until [ "$(echo $(apps) | wc -w | tr -d ' ')" = 1 ]; do
+        sleep 0.5; n=$((n + 1)); [ $n -lt 10 ] || fail "not exactly one app: $(apps)"; done
+}
+end_trial() { touch "$D/stop"; wait_runner; restored; has 'notes-changed 0'
+    [ -z "$(ls "$D"/*.qml 2>/dev/null)" ] || fail 'QML files left in the trial directory'; }
+
+for shell in $shells; do
+    trial exit exit0 30; wait_runner; restored; has 'app-exit 0'; has 'notes-changed 0'; has done
+    [ ! -e "$D/tablet-trial" ] || fail 'staged binary left'; ok
+
+    trial crash crash 30; wait_runner; restored; has 'app-exit 1'; ok
+    trial hang hang 30; wait_runner; restored; has 'heartbeat stale (hang)'; ok
+    trial no-heartbeat nobeat 30; wait_runner; restored; has 'no heartbeat after start'; ok
+    trial deadline forever 30; wait_runner; restored; has 'Ending the app: time limit.'; ok
+    trial stubborn stubborn 30; wait_runner; restored; has 'App ignored TERM; sending KILL.'; ok
+
+    trial stop-request forever 30; sleep 2; touch "$D/stop"; wait_runner; restored; has 'stop requested'; ok
+
+    trial lease-lost forever 2; wait_runner; restored; has 'Mac lease expired'
+    [ ! -e "$D" ] || fail 'directory kept after the Mac was lost'; ok
+
+    # Native scale only: no QT_SCALE_FACTOR, sbin on PATH for devconfig, and exit 10 is not retried.
+    trial scale-refused scale 30; wait_runner; restored
+    has 'scale=unset'; has 'path=/usr/sbin:/usr/bin:/sbin:/bin'; has 'app-exit 10'; has 'nothing was retried'
+    [ "$(grep -c '^app --physical-display' "$D/log")" = 1 ] || fail 'app launched more than once'; ok
+
+    trial notes-touched forever 30; sleep 4; touch "$M/notes/page.rm"; touch "$D/stop"; wait_runner; restored
+    has 'notes-changed 2'; ok  # the new file and its folder
+
+    trial start-fails exit0 30; touch "$M/start-fails"; wait_runner
+    has 'Xochitl start failed.'; has 'xochitl-not-active'
+    [ "$(wc -l < "$M/starts" | tr -d ' ')" = 1 ] || fail 'Xochitl start retried'; lacks 'reset-failed'; ok
+
+    trial selftest-fails selftest-fails 30; wait_runner; untouched; has 'Self-test failed.'; ok
+    trial no-timer exit0 30; echo inactive > "$M/timer"; wait_runner; untouched; has 'Rescue timer is not armed.'; ok
+    trial no-lease exit0 0; wait_runner; untouched; has 'No lease from the Mac.'; ok
+    trial firmware exit0 30; echo 'VERSION_ID=6.0.113' > "$M/os-release"; wait_runner; untouched; has 'Firmware is not'; ok
+    trial stop-fails exit0 30; touch "$M/stop-fails"; wait_runner
+    has 'Xochitl did not stop cleanly.'; [ "$(cat "$M/xochitl")" = active ] || fail 'Xochitl not active'; ok
+
+    trial supervisor-term forever 30; wait_for_app; kill -TERM "$(cat "$M/runner.pid")"; wait_runner; restored
+    has 'Supervisor signalled.'; ok
+
+    # Supervisor killed outright: only the independent rescue command is left to restore Xochitl.
+    trial supervisor-killed forever 30; wait_for_app; kill -KILL "$(cat "$M/runner.pid")"; sleep 1
+    [ -n "$("$M/bin/pidof" tablet-trial)" ] || fail 'app should outlive a killed supervisor'
+    [ "$(cat "$M/xochitl")" = inactive ] || fail 'Xochitl should still be stopped'
+    rescue=$("$here/try-on-tablet" --print-rescue T1)
+    PATH=$M/bin:/usr/bin:/bin /bin/sh -c "$rescue" >> "$M/out" 2>&1
+    touch "$M/lease-stop"
+    [ "$(cat "$M/xochitl")" = active ] || fail 'rescue did not start Xochitl'
+    [ -z "$("$M/bin/pidof" tablet-trial)" ] || fail 'rescue left the app alive'
+    before '[systemctl stop jp-trial-T1.service]' '[systemctl start xochitl]'; lacks 'START WHILE APP ALIVE'; ok
+
+    # A second supervisor for the same directory must leave without stopping or starting anything.
+    trial double forever 30; sleep 2
+    JP_PATH=$M/bin:/usr/bin:/bin $shell "$runner" "$D" > "$M/second" 2>&1 && fail 'second supervisor ran'
+    grep -q 'Another supervisor holds this directory.' "$M/second" || fail 'second supervisor gave no reason'
+    ! grep -q systemctl "$M/second" || fail 'second supervisor called systemctl'
+    touch "$D/stop"; wait_runner; restored; ok
+
+    # Handoff to the device keeps the app alive without a Mac lease. Stop still restores the notebooks.
+    trial portable forever 30 'portable=1
+max_seconds=30'
+    printf '#!/bin/sh\nexit 0\n' > "$M/bin/evtest"; chmod +x "$M/bin/evtest"
+    wait_for_app
+    touch "$D/detached" "$M/lease-stop"
+    sleep 6
+    [ -n "$(apps)" ] || fail 'portable app stopped with lease'
+    touch "$D/stop"; wait_runner; restored; ok
+
+    # Reload twice: each restarts the app on the new file while Xochitl stays stopped; old files go.
+    reload_trial reload-ok
+    first=$(apps); reload v2 || fail 'reload failed'; said 'tablet: ok running study-1.qml'
+    [ "$(cat "$M/xochitl")" = inactive ] || fail 'Xochitl started during a reload'
+    [ ! -e "$M/starts" ] || fail 'Xochitl started during a reload'
+    now=$(apps); [ -n "$now" ] && [ "$now" != "$first" ] || fail "app not restarted ($first -> $now)"
+    [ "$(echo $now | wc -w | tr -d ' ')" = 1 ] || fail "more than one app: $now"
+    has 'app --physical-display study-data.json study-1.qml'; has 'ink of Study.qml is discarded'
+    reload v3 || fail 'second reload failed'; said 'tablet: ok running study-2.qml'
+    [ "$(cd "$D" && ls *.qml)" = study-2.qml ] || fail "old QML kept: $(ls "$D")"
+    end_trial; ok
+
+    # Without --discard-ink nothing is sent.
+    reload_trial reload-needs-flag
+    PATH=$M/bin:$PATH JP_SSH_KEY=$M/key JP_TRIAL_ROOT=$M $shell "$reloader" > "$M/reload.out" 2>&1 &&
+        fail 'reload ran without --discard-ink'
+    [ ! -e "$D/next.qml" ] && [ ! -e "$D/reload" ] || fail 'files sent without --discard-ink'
+    end_trial; ok
+
+    # A candidate that fails the offscreen self-test is refused; the running app (and its ink) is untouched.
+    reload_trial reload-selftest-fails
+    first=$(apps); reload MOCK-SELFTEST-FAILS && fail 'bad file accepted'; said 'rejected self-test of study-1.qml'
+    [ "$(apps)" = "$first" ] || fail 'app restarted for a refused file'
+    lacks 'study-data.json study-1.qml'; end_trial; ok
+
+    # Passes the self-test, crashes on the panel: back on the previous file, once.
+    reload_trial reload-crash-rollback
+    reload MOCK-CRASH && fail 'crashing file accepted'; said 'rolled-back study-1.qml exited with code 1'
+    one_app
+    [ "$(grep -c '^app --physical-display study-data.json Study.qml' "$D/log")" = 2 ] || fail 'previous file not relaunched'
+    [ ! -e "$M/starts" ] || fail 'Xochitl started during rollback'
+    end_trial; ok
+
+    reload_trial reload-nobeat-rollback
+    reload MOCK-NOBEAT && fail 'silent file accepted'; said 'rolled-back study-1.qml gave no heartbeat'
+    one_app
+    end_trial; ok
+
+    # Loads and beats once, then freezes: rolled back during probation, not passed.
+    reload_trial reload-hang-rollback 'probation_seconds=4
+probation_stale=2'
+    reload MOCK-HANG && fail 'hanging file accepted'; said 'rolled-back study-1.qml stopped beating (hang)'
+    one_app
+    end_trial; ok
+
+    # A second reload while one is still checking is refused, so neither loses its answer.
+    reload_trial reload-one-at-a-time
+    reload MOCK-SLOW-SELFTEST first & rpid=$!
+    n=0; until grep -qF 'checking offscreen' "$D/log" 2>/dev/null; do sleep 0.5; n=$((n + 1)); [ $n -lt 20 ] || fail 'no check'; done
+    reload v2 && fail 'concurrent reload accepted'; said 'Another reload is still in progress'
+    touch "$D/stop"; wait_runner; restored; wait $rpid || true; ok
+
+    # Too close to the time limit: refused, nothing restarted, and the hard deadline still ends the trial.
+    reload_trial reload-too-late 'reload_min_left=100'
+    first=$(apps); reload v2 && fail 'late reload accepted'; said 'a reload needs 100'
+    [ "$(apps)" = "$first" ] || fail 'app restarted for a refused reload'
+    end_trial; ok
+
+    # A request whose hash does not match the staged file is refused.
+    reload_trial reload-bad-hash
+    echo 'Window {}' > "$D/next.qml"; echo "1-1 $(printf '%064d' 0)" > "$D/reload"; sleep 2
+    grep -q '^1-1 rejected hash mismatch' "$D/reload.status" || fail 'mismatched hash not refused'
+    end_trial; ok
+
+    # Stop while a candidate self-test runs: the trial ends at once and the self-test is killed with it.
+    reload_trial reload-stop-midway
+    reload MOCK-SLOW-SELFTEST & rpid=$!
+    sleep 3; grep -qF 'checking offscreen self-test' "$D/log" || fail 'self-test not started'
+    touch "$D/stop"; wait_runner; restored
+    wait $rpid && fail 'reload-study claimed success'; said 'The trial ended before the reload finished.'
+    ! pgrep -fx 'sleep 30' >/dev/null || fail 'candidate self-test left running'
+    ok
+done
+echo "PASS: $pass recovery cases"

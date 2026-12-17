@@ -1,0 +1,79 @@
+#!/bin/sh
+# Run the headless probe on the Paper Pro over USB, in a fresh /tmp directory that is removed afterwards.
+# Touches nothing else on the tablet: no services, settings, notebooks or UI.
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../.." && pwd)
+host=root@10.11.99.1
+key=${JP_SSH_KEY:-$HOME/.ssh/polyink-remarkable}
+cache=${JP_CACHE:-$HOME/Library/Caches/polyink}
+want_os=6.0.112
+want_release=3.29.1.0
+want_qt=6.10.3
+
+rsh() { ssh -i "$key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=5 "$host" "$@"; }
+
+bin=$("$here/build-tablet-probe")
+# The probe reads a plain lesson array, taken from the same export the trial ships.
+data=$cache/build/study-data.json
+lessons=$cache/build/lessons.json
+"$root/.venv/bin/python" "$root/demo/study.py" --export "$data"
+count=$(python3 -I -c 'import json,sys
+lessons = json.load(open(sys.argv[1]))["lessons"]
+json.dump(lessons, open(sys.argv[2], "w"), ensure_ascii=False)
+print(len(lessons))' "$data" "$lessons")
+
+"$here/paper-usb"
+
+release=$(rsh '. /etc/os-release; echo "$VERSION_ID $IMG_VERSION"')
+os=${release% *}
+echo "Tablet OS $os, software ${release#* }"
+[ "$release" = "$want_os $want_release" ] || {
+    echo "SDK targets OS $want_os ($want_release); tablet runs $release." >&2; exit 1; }
+
+dir=$(rsh 'mktemp -d /tmp/jp-probe.XXXXXX')
+case $dir in
+    /tmp/jp-probe.??????) ;;
+    *) echo "Unexpected temporary directory: $dir" >&2; exit 1 ;;
+esac
+cleanup() {
+    [ -n "$dir" ] || return 0
+    rsh "rm -rf -- '$dir'; test ! -e '$dir'" && echo "Removed $dir" ||
+        { echo "Could not confirm removal of $dir" >&2; return 1; }
+    dir=
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+rsh "cat > '$dir/tablet-probe' && chmod 700 '$dir/tablet-probe'" < "$bin"
+rsh "cat > '$dir/lessons.json'" < "$lessons"
+printf '[{"items":[["x","x","x"]]}]' | rsh "cat > '$dir/wrong.json'"
+
+# Keep any Qt or QML cache writes inside the temporary directory.
+env="HOME='$dir' XDG_CACHE_HOME='$dir/cache' XDG_CONFIG_HOME='$dir/config' XDG_DATA_HOME='$dir/data' \
+QML_DISABLE_DISK_CACHE=1 QT_FORCE_STDERR_LOGGING=1"
+
+echo '--- libraries'
+rsh "cd '$dir' && LD_TRACE_LOADED_OBJECTS=1 ./tablet-probe" | grep -E 'Qt6|stdc|libc\.'
+
+echo '--- probe'
+out=$(rsh "cd '$dir' && $env ./tablet-probe lessons.json")
+echo "$out"
+expect="Qt $want_qt, Qt Quick loaded, $count lessons, first glyph あ"
+[ "$out" = "$expect" ] || { echo "Expected: $expect" >&2; exit 1; }
+
+echo '--- negative checks'
+check_exit() {
+    set +e; rsh "cd '$dir' && $env ./tablet-probe $1" >/dev/null 2>&1; got=$?; set -e
+    [ "$got" = "$2" ] || { echo "$1: exit $got, expected $2" >&2; exit 1; }
+    echo "$1: exit $got as expected"
+}
+check_exit missing.json 3
+check_exit wrong.json 5
+
+echo '--- temporary directory contents'
+rsh "cd '$dir' && find . | sort"
+cleanup
+trap - EXIT
+echo PASS

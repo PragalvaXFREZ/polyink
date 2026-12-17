@@ -1,0 +1,21 @@
+#!/bin/sh
+# macOS preflight for the dedicated reMarkable USB network service.
+set -eu
+host=10.11.99.1
+dev=$(networksetup -listallhardwareports | awk '/^Hardware Port: (reMarkable )?Paper Pro$/{getline; print $2; exit}')
+[ -n "$dev" ] && ifconfig "$dev" | grep -q 'status: active' || {
+    echo 'Connect and unlock the Paper Pro.' >&2
+    exit 1
+}
+addr=$(ipconfig getifaddr "$dev" || true)
+echo "Paper Pro USB: $dev, IPv4: ${addr:-pending}"
+route_dev=$(route -n get "$host" | awk '/interface:/{print $2}')
+if [ "$route_dev" != "$dev" ]; then
+    echo 'No USB route to the tablet. Check setup and reconnect while unlocked.' >&2
+    exit 2
+fi
+nc -G 3 -z -b "$dev" "$host" 22 || {
+    echo 'SSH is not responding over USB.' >&2
+    exit 3
+}
+echo 'SSH is reachable over USB.'

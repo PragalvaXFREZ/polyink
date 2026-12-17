@@ -1,0 +1,204 @@
+#!/bin/sh
+# Offscreen check of the interactive trial launcher on the Paper Pro. Never uses the display or touches Xochitl.
+# Runs the self-test at the native 1620 x 2160 (mouse and synthetic Marker ink, touch ignored on the writing area,
+# Exit tapped with a finger over the zoom overlay), an idle run that must
+# stop at its time limit with a live heartbeat, and the argument guards. Uses a fresh /tmp directory, removed after.
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../.." && pwd)
+. "$here/tablet-link"
+cache=${JP_CACHE:-$HOME/Library/Caches/polyink}
+want_release='6.0.112 3.29.1.0'
+
+rsh() { tablet_ssh "$@"; }
+
+bin=$("$here/build-tablet-probe" tablet-trial)
+data=$cache/build/study-data.json
+"$root/.venv/bin/python" "$root/demo/study.py" --export "$data"
+
+tablet_preflight
+release=$(rsh '. /etc/os-release; echo "$VERSION_ID $IMG_VERSION"')
+[ "$release" = "$want_release" ] || { echo "SDK targets $want_release; tablet runs $release." >&2; exit 1; }
+xochitl() { rsh 'echo "$(systemctl is-active xochitl) pid $(pidof xochitl)"'; }
+before=$(xochitl)
+other_trials=$(rsh "pidof tablet-trial || true")
+echo "Xochitl before: $before"
+
+dir=$(rsh 'mktemp -d /tmp/jp-trialtest.XXXXXX')
+case $dir in
+    /tmp/jp-trialtest.??????) ;;
+    *) echo "Unexpected temporary directory: $dir" >&2; exit 1 ;;
+esac
+cleanup() {
+    [ -n "$dir" ] || return 0
+    rsh "rm -rf -- '$dir'; test ! -e '$dir'" && echo "Removed $dir" ||
+        { echo "Could not confirm removal of $dir" >&2; return 1; }
+    dir=
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+rsh "cd '$dir' && touch stamp && mkdir -m 700 run cache config data"
+rsh "cat > '$dir/tablet-trial' && chmod 700 '$dir/tablet-trial'" < "$bin"
+rsh "cat > '$dir/study-data.json'" < "$data"
+. "$here/study-components"
+stage_study_components
+
+# QT_QPA_PLATFORM=epaper and QT_SCALE_FACTOR=2 in the environment must be ignored: the mode alone picks the
+# platform, and the launcher always runs at scale 1.
+env="env -i PATH=/usr/bin:/bin HOME='$dir' XDG_RUNTIME_DIR='$dir/run' XDG_CACHE_HOME='$dir/cache' \
+XDG_CONFIG_HOME='$dir/config' XDG_DATA_HOME='$dir/data' LANG=en_US.UTF-8 QT_QPA_PLATFORM=epaper \
+QT_QUICK_BACKEND=epaper QT_SCALE_FACTOR=2 QML_DISABLE_DISK_CACHE=1 QT_FORCE_STDERR_LOGGING=1"
+run() { rsh "cd '$dir' && timeout -s KILL 60 $env ./tablet-trial $*"; }
+
+if [ "${1:-}" = --benchmark ]; then
+    rsh "cat > '$dir/RenderBenchmark.qml'" < "$here/RenderBenchmark.qml"
+    for sample in 1 2 3; do
+        out=$(run --offscreen study-data.json RenderBenchmark.qml --max-seconds 55 2>&1) || { echo "$out"; exit 1; }
+        echo "$out" | grep '^startup:'
+        echo "$out" | grep '^render-benchmark '
+        echo "$out" | grep '^navigation-benchmark '
+    done
+    exit 0
+fi
+
+echo '--- ink cache stress'
+rsh "cat > '$dir/InkStress.qml'" < "$here/InkStress.qml"
+out=$(run --offscreen study-data.json InkStress.qml --max-seconds 50 2>&1) || { echo "$out"; exit 1; }
+echo "$out" | grep '^ink stress passed'
+
+echo '--- self-test'
+status=0
+out=$(run --selftest study-data.json Study.qml --heartbeat beat 2>&1) || status=$?
+echo "$out"
+[ "$status" = 0 ] || { echo "Self-test exited $status." >&2; exit 1; }
+echo "$out" | grep -q '^platform offscreen, Qt 6.10.3, ' || { echo 'Expected the offscreen platform.' >&2; exit 1; }
+echo "$out" | grep -q '^window 1620x2160, dpr 1, ' || { echo 'Expected a 1620 x 2160 window at scale 1.' >&2; exit 1; }
+echo "$out" | grep -q '^selftest: ink 2, marker moves [0-9]*, touch ignored [0-9]*, zoom open, exit tapped$' ||
+    { echo 'Self-test did not finish its steps.' >&2; exit 1; }
+echo "$out" | grep -q '^selftest: screenKey steady while writing and erasing, changed when zoom opened$' ||
+    { echo 'Writing changed screenKey, or zoom did not: the panel would flash while writing or keep ghosts.' >&2; exit 1; }
+echo "$out" | grep -q '^refresh: [1-9][0-9]* screen changes$' ||
+    { echo 'Expected screen changes counted offscreen with no clean refresh off the panel.' >&2; exit 1; }
+echo "$out" | grep -q '^exit: notebooks, ' || { echo 'Exit to notebooks did not end the session.' >&2; exit 1; }
+rsh "grep -qx '[0-9][0-9]*' '$dir/beat'" || { echo 'No heartbeat written.' >&2; exit 1; }
+
+echo '--- time limit'
+status=0
+out=$(run --offscreen study-data.json Study.qml --heartbeat beat2 --max-seconds 5 2>&1) || status=$?
+echo "$out" | grep -v '^qt\.' || true
+[ "$status" = 11 ] || { echo "Idle run exited $status, expected 11." >&2; exit 1; }
+beats=$(rsh "cat '$dir/beat2'")
+[ "$beats" -ge 3 ] || { echo "Heartbeat reached only $beats in 5 s." >&2; exit 1; }
+echo "Stopped at the time limit after $beats heartbeats."
+
+echo '--- resume a saved lesson and review across processes'
+# Inject a synthetic exercise only into the staged copy. Never use the owner profile.
+rsh "cd '$dir' && sed '\$d' Study.qml > Resume.qml && cat >> Resume.qml" <<'QML'
+    Timer {
+        interval: 250; running: true
+        onTriggered: {
+            if (!inkStore.load("position")) {
+                if (!setupOpen) throw new Error("Missing first visit")
+                finishSetup("Test")
+                openLesson(0, 2)
+                setProgress("again")
+                openZoom(2)
+                inkStore.save(zoomFile, { prompt: current[0], marks: [[[0.2,0.2],[0.5,0.5]]] })
+                toggleBookmark(0, 2)
+                if (!isBookmarked(0, 2)) throw new Error("Bookmark was not saved")
+                console.log("resume-test staged")
+            } else {
+                if (setupOpen || learnerName !== "Test") throw new Error("Setup not restored")
+                resumeStudy()
+                if (page !== 0 || zoomRow !== 2 || chosen !== 2 || !book[zoomKey] || book[zoomKey].length !== 1)
+                    throw new Error("Saved position or synthetic ink missing")
+                if (!isBookmarked(0, 2)) throw new Error("Bookmark missing after restart")
+                exploreItem(1, 1)
+                backToList()
+                if (savedPage !== 0 || savedRow !== 2 || savedZoom !== 2)
+                    throw new Error("Looking up an item moved the resume position")
+                const checkpoints = course.map((l,i) => l.checkpoint ? i : -1).filter(i => i >= 0)
+                if (!checkpoints.length || checkpoints.length !== new Set(course.map(l => l.chapter)).size) throw new Error("Missing chapter checks")
+                for (const index of checkpoints) {
+                    openLesson(index, 0)
+                    if (page !== index || browsing || reviewing) throw new Error("Chapter check failed at " + index)
+                }
+                toggleBookmark(0, 2)
+                if (isBookmarked(0, 2)) throw new Error("Bookmark was not removed")
+                if (!planPages.length) throw new Error("N5 plan missing in native export")
+                openPlanLesson(planPages[0])
+                if (!followingPlan || adjacentPage(1) !== planPages[1]) throw new Error("Plan order lost")
+                console.log("resume-test restored")
+            }
+            Qt.quit()
+        }
+    }
+}
+QML
+for expected in staged restored; do
+    out=$(rsh "cd '$dir' && timeout -s KILL 30 $env JP_STORE='$dir/profile' ./tablet-trial --offscreen study-data.json Resume.qml --max-seconds 8" 2>&1) ||
+        { echo "$out"; exit 1; }
+    echo "$out" | grep "resume-test $expected" || { echo "$out"; exit 1; }
+done
+
+echo '--- complete translations on the introduction sheet with tablet fonts'
+rsh "cat > '$dir/Introduction.qml'" <<'QML'
+import QtQuick
+Study {
+    id: introduction
+    Timer {
+        running: true; interval: 250; repeat: true
+        property bool opened: false
+        onTriggered: {
+            if (!opened) {
+                finishSetup("Test", "ja")
+                openLesson(course.findIndex(l => l.id === "sentences-this-is"), 0)
+                opened = true
+                return
+            }
+            const lines = []
+            function collect(it) {
+                if (!it.visible) return
+                if (/^phraseText[0-3]$/.test(it.objectName)) lines.push(it)
+                for (const child of it.children) collect(child)
+            }
+            collect(introduction.contentItem)
+            const translations = lines.filter(it => it.objectName === "phraseText3")
+            const ok = translations.length === 5 && lesson.items.every(row => translations.some(it => it.text === row[1]))
+                && lines.every(it => it.contentHeight <= it.height + 1 && it.contentWidth <= it.width + 1)
+            console.log("Introduction translations", translations.length, "all lines fit", ok)
+            Qt.quit()
+        }
+    }
+}
+QML
+out=$(run '--offscreen study-data.json Introduction.qml --max-seconds 8' 2>&1)
+echo "$out" | grep 'Introduction translations 5 all lines fit true' || { echo "$out"; exit 1; }
+
+echo '--- argument guards'
+check_exit() {
+    set +e; run "$1" >/dev/null 2>&1; got=$?; set -e
+    [ "$got" = "$2" ] || { echo "$1: exit $got, expected $2" >&2; exit 1; }
+    echo "$1: exit $got as expected"
+}
+check_exit '--selftest missing.json Study.qml' 3
+check_exit '--offscreen study-data.json Study.qml --marker /nonexistent' 13
+check_exit '-platform epaper study-data.json Study.qml' 2
+check_exit '--physical-display study-data.json Study.qml' 2
+
+echo '--- nothing left outside the temporary directory'
+[ "$(rsh "pidof tablet-trial || true")" = "$other_trials" ] || { echo 'Trial process list changed.' >&2; exit 1; }
+rsh "test ! -e /tmp/runtime-root" || { echo '/tmp/runtime-root was created.' >&2; exit 1; }
+rsh "find '$dir' -newer '$dir/stamp'" | grep -qx "$dir/beat" || { echo 'find -newer did not see the heartbeat.' >&2; exit 1; }
+changed=$(rsh "find /var/cache/fontconfig /home/root/.cache /home/root/.config /home/root/.local \
+    -newer '$dir/stamp'; find /tmp -maxdepth 1 -newer '$dir/stamp'" | grep -vx -e /tmp -e "$dir" || true)
+[ -z "$changed" ] || { echo "Files changed outside $dir:" >&2; echo "$changed" >&2; exit 1; }
+
+after=$(xochitl)
+echo "Xochitl after: $after"
+[ "$before" = "$after" ] || { echo 'Xochitl changed state.' >&2; exit 1; }
+cleanup
+trap - EXIT
+echo PASS

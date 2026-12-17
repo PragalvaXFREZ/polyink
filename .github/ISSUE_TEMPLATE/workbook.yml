@@ -1,0 +1,17 @@
+name: Improve a workbook
+description: Correct a lesson or propose a new exercise.
+labels: [workbook]
+body:
+  - type: input
+    id: lesson
+    attributes:
+      label: Workbook and lesson title
+    validations:
+      required: true
+  - type: textarea
+    id: change
+    attributes:
+      label: What would you teach differently?
+      description: Include the prompt, your proposed wording and a source if relevant. Please use your own examples.
+    validations:
+      required: true

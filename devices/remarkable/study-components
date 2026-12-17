@@ -1,0 +1,17 @@
+# Local QML components shipped with the Qt application. Callers set $here (this directory) and $root (the
+# repository). The engine's QML comes from engine/ui. ActionSemantics.qml is this directory's copy, because the
+# Paper Pro SDK builds Qt Quick without the Accessible attached type that the engine's copy uses.
+study_components="Study.qml Library.qml Profiles.qml Welcome.qml NavBar.qml ActionSemantics.qml"
+
+study_component_path() {
+    case "$1" in
+        ActionSemantics.qml) echo "$here/$1" ;;
+        *) echo "$root/engine/ui/$1" ;;
+    esac
+}
+
+stage_study_components() {
+    for component in $study_components; do
+        rsh "cat > '$dir/$component'" < "$(study_component_path "$component")" || return 1
+    done
+}

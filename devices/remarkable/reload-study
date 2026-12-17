@@ -1,0 +1,80 @@
+#!/bin/sh
+# Load the current Study.qml into a trial that devices/remarkable/try-on-tablet --go is already running, over USB (or JP_TRANSPORT=wifi).
+#
+#   devices/remarkable/reload-study --discard-ink    restart the app on this Mac's Study.qml; the ink on the page is lost
+#
+# The app reads Study.qml once at start, so a reload restarts it and its ink, which lives only in memory,
+# is gone. Nothing happens without --discard-ink. Xochitl stays stopped and the trial keeps its time limit,
+# lease, heartbeat, rescue timer and Exit to notebooks; try-on-tablet keeps showing the log.
+# The tablet self-tests the new file offscreen while the current app keeps running. A file that fails is
+# refused and the page, ink included, stays as it was. A file that passes but then crashes or hangs on the
+# panel is replaced by the previous one (with a fresh page). Exit codes: 0 running the new file,
+# 1 refused or rolled back, 2 usage, 3 no answer from the tablet.
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../.." && pwd)
+. "$here/tablet-link"
+host=${JP_HOST:-$host}
+trials=${JP_TRIAL_ROOT:-/tmp}
+qml=${JP_STUDY_QML:-$root/engine/ui/Study.qml}
+wait_max=${JP_RELOAD_WAIT:-150}
+
+[ "${1:-}" = --discard-ink ] && [ $# = 1 ] || { sed -n '2,4p' "$0" >&2; exit 2; }
+[ -f "$key" ] || { echo "Missing SSH key $key." >&2; exit 2; }
+
+rsh() { tablet_ssh "$@"; }
+# Wi-Fi only: the route check. USB keeps its old behaviour (no preflight), which the mock tests rely on.
+[ "$transport" = usb ] || (tablet_preflight) || exit 2
+
+sha=$(shasum -a 256 "$qml" | cut -d' ' -f1)
+size=$(wc -c < "$qml" | tr -d ' ')
+[ "$size" -gt 0 ] && [ "$size" -le 1048576 ] || { echo "Study.qml is $size bytes; expected 1 to 1048576." >&2; exit 2; }
+
+# Exactly one trial, with its supervisor still holding the directory and no final result yet.
+dirs=$(rsh "ls -d $trials/jp-trial.?????? 2>/dev/null" || true)
+[ -n "$dirs" ] && [ "$(echo "$dirs" | wc -l | tr -d ' ')" = 1 ] ||
+    { echo "Expected one running trial on the tablet, found: ${dirs:-none}." >&2; exit 2; }
+dir=$dirs
+case $dir in "$trials"/jp-trial.??????) ;; *) echo "Unexpected trial directory: $dir" >&2; exit 2 ;; esac
+case ${dir#"$trials"/jp-trial.} in *[!0-9A-Za-z]*) echo "Unexpected trial directory: $dir" >&2; exit 2 ;; esac
+rsh "test -d '$dir/.running' && ! grep -qx done '$dir/result' 2>/dev/null" ||
+    { echo "The trial in $dir is not running." >&2; exit 2; }
+# One reload at a time, so each request's answer stays readable until its sender has seen it.
+rsh "test ! -e '$dir/reload' && ! grep -qE '^[^ ]+ (checking|restarting) ' '$dir/reload.status' 2>/dev/null" ||
+    { echo 'Another reload is still in progress; try again when it settles.' >&2; exit 2; }
+
+# Upload under a temporary name, check the hash there, then rename: the supervisor never sees half a file.
+nonce=$(date +%s)-$$
+rsh "cat > '$dir/next.qml.part'" < "$qml"
+remote=$(rsh "sha256sum '$dir/next.qml.part' | cut -d' ' -f1")
+[ "$remote" = "$sha" ] || { rsh "rm -f '$dir/next.qml.part'"; echo 'Upload hash mismatch; nothing was changed.' >&2; exit 1; }
+rsh "mv -f '$dir/next.qml.part' '$dir/next.qml' && printf '%s %s\n' '$nonce' '$sha' > '$dir/reload.part' &&
+    mv -f '$dir/reload.part' '$dir/reload'"
+echo "Sent Study.qml ($size bytes, sha256 ${sha%"${sha#????????????}"}). Waiting for the tablet."
+
+# Follow this request's status until it settles. A few failed ssh calls in a row are tolerated.
+shown= waited=0 failures=0
+while [ "$waited" -lt "$wait_max" ]; do
+    sleep 1
+    waited=$((waited + 1))
+    if ! out=$(rsh "test -d '$dir/.running' && echo running; cat '$dir/reload.status' 2>/dev/null; true"); then
+        failures=$((failures + 1))
+        [ "$failures" -lt 5 ] || { echo 'Lost the tablet; see the try-on-tablet log.' >&2; exit 3; }
+        continue
+    fi
+    failures=0
+    line=$(echo "$out" | sed -n '/^running$/!p' | tail -n 1)
+    case $line in
+        "$nonce "*)
+            state=${line#"$nonce "}
+            [ "$state" = "$shown" ] || { echo "tablet: $state"; shown=$state; }
+            case $state in
+                ok\ *) exit 0 ;;
+                rejected\ *|rolled-back\ *) exit 1 ;;
+            esac ;;
+    esac
+    case $out in running*) ;; *) echo 'The trial ended before the reload finished.' >&2; exit 1 ;; esac
+done
+echo "No final answer after $wait_max s; see the try-on-tablet log." >&2
+exit 3

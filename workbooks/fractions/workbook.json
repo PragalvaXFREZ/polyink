@@ -1,0 +1,40 @@
+{
+  "polyink": 1,
+  "id": "frac",
+  "name": "Fractions",
+  "level": "Equivalent fractions",
+  "sample": "1/2",
+  "credit": "Polyink contributors, CC BY 4.0.",
+  "chapters": [{
+    "title": "Equal shares",
+    "goal": "Write the same share using a different number of equal pieces.",
+    "lessons": [
+      {
+        "id": "equal-shares",
+        "type": "phrases",
+        "title": "One half, many ways",
+        "task": "Copy each equality. Notice which numbers change together.",
+        "rows": [
+          {"write": "1/2 = 2/4", "meaning": "Cut both halves in two. Two of the four pieces make a half."},
+          {"write": "1/2 = 3/6", "meaning": "Cut each half into three pieces. You have six pieces in all."},
+          {"write": "1/2 = 4/8", "meaning": "Multiply the top and bottom by four. The share stays the same."},
+          {"write": "2/3 = 4/6", "meaning": "Double both numbers. Two thirds becomes four sixths."},
+          {"write": "6/8 = 3/4", "meaning": "You can also divide both numbers by two."}
+        ]
+      },
+      {
+        "id": "equal-shares-check",
+        "type": "check",
+        "title": "Find an equal fraction",
+        "task": "Write a fraction, then reveal the answer to check both numbers.",
+        "rows": [
+          {"prompt": "Write one half in tenths.", "write": "5/10", "meaning": "Multiply 1 and 2 by 5."},
+          {"prompt": "Write two thirds in ninths.", "write": "6/9", "meaning": "Multiply 2 and 3 by 3."},
+          {"prompt": "Write three quarters in eighths.", "write": "6/8", "meaning": "Double 3 and 4."},
+          {"prompt": "Write four sixths in thirds.", "write": "2/3", "meaning": "Divide 4 and 6 by 2."},
+          {"prompt": "Write five tenths in halves.", "write": "1/2", "meaning": "Divide 5 and 10 by 5."}
+        ]
+      }
+    ]
+  }]
+}

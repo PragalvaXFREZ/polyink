@@ -1,0 +1,17 @@
+name: Propose a device port
+description: Help test Polyink on another e-ink tablet.
+labels: [device support]
+body:
+  - type: input
+    id: device
+    attributes:
+      label: Model and firmware
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: What can you test on the device?
+      description: Include any public SDK links and describe pen, refresh and exit support. Omit serial numbers and private documents.
+    validations:
+      required: true

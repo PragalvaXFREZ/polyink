@@ -1,0 +1,21 @@
+Polyink
+
+Original software and documentation are available under the MIT License.
+Original lesson text and exercises are copyright 2026 Polyink contributors,
+licensed under Creative Commons Attribution 4.0 International.
+https://creativecommons.org/licenses/by/4.0/
+
+The kana and kanji stroke paths and the diagrams built from them are adapted
+from KanjiVG, copyright Ulrich Apel. Polyink extracts the paths and computes
+points, direction arrows and tracing guides. These adaptations retain the
+Creative Commons Attribution-ShareAlike 3.0 Unported license.
+https://kanjivg.tagaini.net/
+https://creativecommons.org/licenses/by-sa/3.0/
+
+Paper Pro photographs by PragalvaXFREZ, used with permission. The header
+combines both photographed screens with the tabletop from the original photo.
+The software license does not cover the photographs. Diagram credits above
+apply to the worksheets visible in them.
+
+Polyink is an independent project. The reMarkable SDK and Qt runtime are
+separate dependencies and are not distributed in this source tree.

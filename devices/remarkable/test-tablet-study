@@ -1,0 +1,86 @@
+#!/bin/sh
+# Render the real Study.qml on the Paper Pro with Qt's offscreen platform and copy the screenshot back.
+# Runs from a fresh /tmp directory that is removed afterwards. No display, input, services, settings or notebooks.
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../.." && pwd)
+host=root@10.11.99.1
+key=${JP_SSH_KEY:-$HOME/.ssh/polyink-remarkable}
+cache=${JP_CACHE:-$HOME/Library/Caches/polyink}
+want_release='6.0.112 3.29.1.0'
+shot=$cache/screenshots/tablet-study-offscreen-2x.png
+
+rsh() { ssh -i "$key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=5 "$host" "$@"; }
+
+bin=$("$here/build-tablet-probe" tablet-study)
+data=$cache/build/study-data.json
+"$root/.venv/bin/python" "$root/demo/study.py" --export "$data"
+
+"$here/paper-usb"
+release=$(rsh '. /etc/os-release; echo "$VERSION_ID $IMG_VERSION"')
+echo "Tablet OS and software: $release"
+[ "$release" = "$want_release" ] || { echo "SDK targets $want_release." >&2; exit 1; }
+
+xochitl() { rsh 'echo "$(systemctl is-active xochitl) pid $(pidof xochitl)"'; }
+before=$(xochitl)
+echo "Xochitl before: $before"
+
+dir=$(rsh 'mktemp -d /tmp/jp-study.XXXXXX')
+case $dir in
+    /tmp/jp-study.??????) ;;
+    *) echo "Unexpected temporary directory: $dir" >&2; exit 1 ;;
+esac
+cleanup() {
+    [ -n "$dir" ] || return 0
+    rsh "rm -rf -- '$dir'; test ! -e '$dir'" && echo "Removed $dir" ||
+        { echo "Could not confirm removal of $dir" >&2; return 1; }
+    dir=
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+rsh "cd '$dir' && touch stamp && mkdir -m 700 run cache config data"
+rsh "cat > '$dir/tablet-study' && chmod 700 '$dir/tablet-study'" < "$bin"
+rsh "cat > '$dir/study-data.json'" < "$data"
+. "$here/study-components"
+stage_study_components
+
+# A clean environment: offscreen only, every cache and runtime path inside the temporary directory.
+env="env -i PATH=/usr/bin:/bin HOME='$dir' XDG_RUNTIME_DIR='$dir/run' XDG_CACHE_HOME='$dir/cache' \
+XDG_CONFIG_HOME='$dir/config' XDG_DATA_HOME='$dir/data' QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+QT_SCALE_FACTOR=2 QML_DISABLE_DISK_CACHE=1 QT_FORCE_STDERR_LOGGING=1"
+
+echo '--- render'
+status=0
+out=$(rsh "cd '$dir' && timeout -s KILL 60 $env ./tablet-study study-data.json Study.qml shot.png") || status=$?
+echo "$out"
+[ "$status" = 0 ] || { echo "Launcher exited $status." >&2; exit 1; }
+echo "$out" | grep -q '^platform offscreen, Qt 6.10.3, dpr 2, window 810x1080, image 1620x2160$' ||
+    { echo 'Expected an offscreen 810 x 1080 window at scale 2.' >&2; exit 1; }
+echo "$out" | grep -q '^rows 5, panels 12, traces 10, kana font Noto Sans JP$' ||
+    { echo 'Expected the full kana worksheet with Noto Sans JP.' >&2; exit 1; }
+
+mkdir -p "$(dirname "$shot")"
+rsh "cat '$dir/shot.png'" > "$shot"
+file "$shot" | grep -q 'PNG image data, 1620 x 2160' || { file "$shot" >&2; exit 1; }
+
+echo '--- nothing left outside the temporary directory'
+rsh "pidof tablet-study" && { echo 'Launcher still running.' >&2; exit 1; }
+rsh "test ! -e /tmp/runtime-root" || { echo '/tmp/runtime-root was created.' >&2; exit 1; }
+# Positive control: find -newer must see the screenshot written after the stamp.
+rsh "find '$dir' -newer '$dir/stamp'" | grep -qx "$dir/shot.png" ||
+    { echo 'find -newer did not see the new screenshot.' >&2; exit 1; }
+changed=$(rsh "find /var/cache/fontconfig /home/root/.cache /home/root/.config /home/root/.local \
+    -newer '$dir/stamp'; find /tmp -maxdepth 1 -newer '$dir/stamp'" | grep -vx -e /tmp -e "$dir" || true)
+[ -z "$changed" ] || { echo "Files changed outside $dir:" >&2; echo "$changed" >&2; exit 1; }
+rsh "cd '$dir' && find . | sort"
+
+after=$(xochitl)
+echo "Xochitl after: $after"
+[ "$before" = "$after" ] || { echo 'Xochitl changed state.' >&2; exit 1; }
+
+cleanup
+trap - EXIT
+echo "Screenshot: $shot"
+echo PASS

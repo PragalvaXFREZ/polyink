@@ -1,0 +1,40 @@
+# Sourced by the tablet tools. Picks the SSH route and defines tablet_ssh and tablet_preflight.
+#
+#   JP_TRANSPORT=usb (default)  root@10.11.99.1 over the reMarkable USB network, checked by devices/remarkable/paper-usb
+#   JP_TRANSPORT=wifi           root@${JP_WIFI_HOST:-polyink-remarkable}, an ssh alias whose HostName is the
+#                               tablet's address on Wi-Fi; the session must arrive on the tablet's wlan0
+#
+# Only the HostName comes from ~/.ssh/config. Both routes force the dedicated key with no agent, batch mode,
+# the host key recorded for 10.11.99.1 and a 5 s connect timeout, so Wi-Fi cannot reach a different host
+# key or prompt.
+transport=${JP_TRANSPORT:-usb}
+key=${JP_SSH_KEY:-$HOME/.ssh/polyink-remarkable}
+case $transport in
+    usb) host=root@10.11.99.1 ;;
+    wifi) wifi_alias=${JP_WIFI_HOST:-polyink-remarkable}; host=root@$wifi_alias ;;
+    *) echo "JP_TRANSPORT must be usb or wifi, not '$transport'." >&2; exit 2 ;;
+esac
+
+tablet_ssh() {
+    ssh -i "$key" -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=yes \
+        -o HostKeyAlias=10.11.99.1 -o ControlPath=none -o ConnectTimeout=5 \
+        -o ServerAliveInterval=3 -o ServerAliveCountMax=2 "$host" "$@"
+}
+
+# Read-only route check before anything is staged. USB keeps devices/remarkable/paper-usb.
+tablet_preflight() {
+    if [ "$transport" = usb ]; then
+        "$(dirname "$0")/paper-usb"
+        return
+    fi
+    [ -f "$key" ] || { echo "Missing SSH key $key." >&2; exit 1; }
+    ssh-keygen -F 10.11.99.1 >/dev/null || { echo 'No known host key for 10.11.99.1.' >&2; exit 1; }
+    [ "$(ssh -G "$wifi_alias" 2>/dev/null | awk '$1 == "hostname" {print $2}')" != "$wifi_alias" ] ||
+        { echo "No ssh alias '$wifi_alias' with a HostName in ~/.ssh/config." >&2; exit 1; }
+    conn=$(tablet_ssh 'echo "$SSH_CONNECTION"') || { echo "SSH over Wi-Fi to '$wifi_alias' failed." >&2; exit 1; }
+    set -- $conn
+    case ${3:-} in
+        *%wlan0) echo "Paper Pro Wi-Fi: SSH arrives on wlan0." ;;
+        *) echo "SSH to '$wifi_alias' did not arrive on the tablet's wlan0 (server address '${3:-none}')." >&2; exit 1 ;;
+    esac
+}
