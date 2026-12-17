@@ -72,7 +72,9 @@ def at(it, fx=0.5, fy=0.5):
 
 def click(it, fx=0.5, fy=0.5):
     QTest.mouseClick(w, Qt.LeftButton, Qt.NoModifier, at(it, fx, fy))
+    # Force Qt Quick to finish layout before reading geometry or tapping the next control.
     QTest.qWait(40)
+    w.grabWindow()
 
 
 def drag(a, b):
