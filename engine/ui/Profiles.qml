@@ -35,7 +35,7 @@ Rectangle {
         HIRAGANA: "ひらがな", KATAKANA: "カタカナ", KANJI: "漢字",
         VOCABULARY: "ことば", GRAMMAR: "文法", SENTENCES: "文"
     })
-    function kindName(k) { return k ? k.charAt(0) + k.slice(1).toLowerCase() : "" }
+    function kindName(kind) { const k = host.activityLabel(kind); return k ? k.charAt(0) + k.slice(1).toLowerCase() : "" }
 
     // Lessons opened out of lessons in the course, overall and per subject.
     readonly property var tallies: {
@@ -207,7 +207,7 @@ Rectangle {
                     }
                     T {
                         Layout.preferredWidth: Math.round(70 * prof.u)
-                        text: prof.jp[subject.modelData] || ""
+                        text: prof.host.language === "ja" ? prof.jp[subject.modelData] || "" : ""
                         font.family: prof.mincho; font.pixelSize: Math.round(16 * prof.u); color: prof.soft
                     }
                     Item { Layout.fillWidth: true }

@@ -44,6 +44,21 @@ def check_export():
     print(f"Exported {len(ids)} lessons with {len(data['strokes'])} stroke guides")
 
 
+def check_duplicate_ids():
+    with tempfile.TemporaryDirectory() as tmp:
+        output = Path(tmp) / "study-data.json"
+        output.write_bytes(b"previous export")
+        example = ROOT / "workbooks/fractions"
+        result = subprocess.run(
+            [sys.executable, ROOT / "demo/study.py", "--export", output,
+             "--workbook", example, "--workbook", example],
+            capture_output=True, text=True,
+        )
+        assert result.returncode != 0 and "duplicate workbook id" in result.stderr
+        assert output.read_bytes() == b"previous export"
+
+
 if __name__ == "__main__":
     check_links()
     check_export()
+    check_duplicate_ids()

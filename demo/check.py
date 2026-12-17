@@ -3,7 +3,7 @@
 Run from the repository root:
   QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software .venv/bin/python demo/check.py [screenshot-dir]
 """
-import math, sys
+import math, sys, time
 from pathlib import Path
 import study
 from PySide6.QtGui import QPainter
@@ -444,6 +444,10 @@ QTest.qWait(30)
 for i in range(1, 8):
     damage = []
     QTest.mouseMove(w, start + QPoint(i * 30, i * 6))
+    # A busy offscreen runner can deliver the first paint after 40 ms.
+    deadline = time.monotonic() + 1
+    while not damage and time.monotonic() < deadline:
+        QTest.qWait(10)
     QTest.qWait(40)
     assert len(damage) == 1 and "1620x2160" not in damage[0], f"pen move {i}: {damage}"
     damage = None

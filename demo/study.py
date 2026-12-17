@@ -112,7 +112,7 @@ def study_data(workbooks=()):
     paths = json.loads((japanese/"kanji.json").read_text(encoding="utf-8"))["paths"]
     strokes = kana_geometry()
     strokes.update({ch: [stroke_geometry(d) for d in ds] for ch, ds in paths.items()})
-    return {"courseCatalog": [workbook.load(path) for path in workbooks],
+    return {"courseCatalog": workbook.catalog(workbooks),
             "lessons": spelled(json.loads((japanese/"lessons.json").read_text(encoding="utf-8"))),
             "n5StudyPlan": json.loads((japanese/"n5_plan.json").read_text(encoding="utf-8")),
             "strokes": strokes, "strokeCredit": CREDIT}
@@ -168,8 +168,7 @@ if __name__ == "__main__":
     parser.add_argument("--export", type=Path, metavar="FILE", help="write the lesson data a tablet loads to FILE and exit")
     args, qt_args = parser.parse_known_args()
     try:
-        for path in args.workbook:
-            workbook.load(path)
+        workbook.catalog(args.workbook)
     except workbook.WorkbookError as e:
         parser.exit(2, f"{e}\n")
     if args.export:

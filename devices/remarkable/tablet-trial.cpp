@@ -517,7 +517,7 @@ int main(int argc, char **argv) {
     if (engine.rootObjects().isEmpty()) return fail(5, "Study.qml did not load");
     auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
     if (!window) return fail(5, "root object is not a window");
-    window->setTitle(QStringLiteral("Japanese Paper trial"));
+    window->setTitle(QStringLiteral("Polyink trial"));
     if (physical) {
         window->setGeometry(geo);
         window->showFullScreen();

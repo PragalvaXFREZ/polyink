@@ -92,10 +92,10 @@ Item {
     readonly property var course: host.course || []
     readonly property var kindOrder: ["HIRAGANA", "KATAKANA", "KANJI", "VOCABULARY", "GRAMMAR", "SENTENCES"]
     readonly property var kindUnit: ({ HIRAGANA: "characters", KATAKANA: "characters", KANJI: "kanji",
-                                       VOCABULARY: "words", GRAMMAR: "patterns", SENTENCES: "sentences" })
+                                       VOCABULARY: "words", GRAMMAR: "patterns", SENTENCES: host.language === "ja" ? "sentences" : "exercises" })
     readonly property var filters: [{ key: "all", name: "All" }, { key: "saved", name: "Saved" }]
 
-    function kindName(k) { return k ? k.charAt(0) + k.slice(1).toLowerCase() : "" }
+    function kindName(kind) { const k = host.activityLabel(kind); return k ? k.charAt(0) + k.slice(1).toLowerCase() : "" }
     function chapterNumber(name) { const m = /^(\d+)\s+(.*)$/.exec(name || ""); return m ? m[1] : "" }
     function chapterTitle(name) { const m = /^(\d+)\s+(.*)$/.exec(name || ""); return m ? m[2] : (name || "Lessons") }
     function chapterLabel(i) {
@@ -185,6 +185,8 @@ Item {
     // Later levels are not written: they are listed honestly as unavailable, with an illustrative outline.
     readonly property var levels: {
         const all = chapters.map((c, i) => i)
+        if (host.language !== "ja")
+            return [{ id: "workbook", label: "Chapters", chapters: all, note: host.currentLanguage.name }]
         return [
             { id: "Foundations", label: "Foundations", chapters: all.slice(0, Math.min(5, all.length)),
               note: "Kana, first words and small replies", shortcut: true },
@@ -195,7 +197,7 @@ Item {
             { id: "N1", label: "N1", outline: ["Literary forms", "Essays and editorials", "Register and idiom"] }
         ]
     }
-    function levelById(id) { return levels.find(l => l.id === id) || levels[1] }
+    function levelById(id) { return levels.find(l => l.id === id) || levels[1] || levels[0] }
     readonly property var currentLevel: levelById(level)
 
     readonly property var allPages: { const a = []; for (let i = 0; i < course.length; i++) a.push(i); return a }
@@ -843,7 +845,7 @@ Item {
             readonly property bool open: !lv.outline
             readonly property var t: { lib.host.visited; return open ? lib.tally([].concat(...lv.chapters.map(i => lib.chapters[i].all))) : ({ total: 0, done: 0 }) }
 
-            Kicker { text: levelView.lv.shortcut ? "SHORTCUT INTO N5" : "LEVEL" }
+            Kicker { text: lib.host.language !== "ja" ? "WORKBOOK" : levelView.lv.shortcut ? "SHORTCUT INTO N5" : "LEVEL" }
             Title { Layout.fillWidth: true; Layout.topMargin: Math.round(6 * lib.u); text: levelView.lv.label }
             T {
                 Layout.fillWidth: true; Layout.topMargin: Math.round(2 * lib.u)

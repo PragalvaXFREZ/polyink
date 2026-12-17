@@ -8,7 +8,7 @@ Window {
     // The Paper Pro window is 1620x2160 physical at DPR 1, so u is 2 from creation.
     width: 1620; height: 2160
     minimumWidth: 420; minimumHeight: 560
-    title: "Japanese Paper   /   Desktop study"
+    title: "Polyink"
     color: root.paper
     // The destination or toggled state supplies feedback on the panel. A transient
     // pressed color would schedule a second e-paper update on release.
@@ -525,9 +525,6 @@ Window {
     property bool editingName: false
     property string learnerName: ""
     readonly property string profileName: learnerName || "Learner"
-    // Courses. Only Japanese has content in this build; the list is data so another course can be added later.
-    // An optional `courseCatalog` context property installs more courses: [{ id, name, native, level, sample,
-    // lessons }]. None ships in this build.
     readonly property var catalog: {
         const extra = typeof courseData !== "undefined" ? courseData.courseCatalog : typeof courseCatalog === "undefined" ? [] : JSON.parse(JSON.stringify(courseCatalog))
         return Array.isArray(extra) ? extra.filter(c => c && typeof c.id === "string" && /^[a-z]{2,8}$/.test(c.id)
@@ -540,6 +537,10 @@ Window {
     property var enrolled: ["ja"]
     property string language: "ja"
     readonly property var currentLanguage: languages.find(l => l.id === language) || languages[0]
+    function activityLabel(kind) {
+        if (language !== "ja" && kind === "SENTENCES") return "PRACTICE"
+        return kind
+    }
     function languageById(id) { return languages.find(l => l.id === id && l.available) || null }
     function saveCourses() { writeState("courses", { enrolled: enrolled, current: language }) }
     function enrollLanguage(id) {
@@ -1301,7 +1302,7 @@ Window {
                         objectName: "kicker"
                         width: parent.width; elide: Text.ElideRight
                         text: reviewing ? (reviewIndex + 1) + " / " + queue.length
-                              : (exploring ? "LOOK UP   /   " : "") + (chapterCheck ? "CHAPTER CHECK" : lesson.kind)
+                              : (exploring ? "LOOK UP   /   " : "") + (chapterCheck ? "CHAPTER CHECK" : activityLabel(lesson.kind))
                                 + (phraseSheet && phraseRows.length > sheetRows
                                    ? "   ·   " + (sheetStart + 1) + "–" + Math.min(phraseRows.length, sheetStart + sheetRows) + " / " + phraseRows.length : "")
                         font.pixelSize: Math.round(12 * root.u); font.letterSpacing: 1.4; font.bold: true; color: "#9b432b"

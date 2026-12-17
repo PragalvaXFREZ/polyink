@@ -17,6 +17,19 @@ TASK = {"words": "Read the word and its meaning, then write it on the lines.",
         "phrases": "Read each sentence and its meaning, then trace it and write it again.",
         "check": "Read each situation, write the reply from memory, then check it."}
 TYPES = {"object": dict, "array": list, "string": str}
+KEYWORDS = {"$schema", "$id", "$defs", "$ref", "title", "description", "type", "const", "enum", "pattern", "not",
+            "minLength", "minItems", "maxItems", "items", "required", "properties", "additionalProperties"}
+
+
+def unsupported(rule):
+    """Schema keywords violations() would ignore. A rule it cannot enforce must fail loudly, not pass silently."""
+    found = set(rule) - KEYWORDS
+    for sub in [*rule.get("$defs", {}).values(), *rule.get("properties", {}).values(), rule.get("items"), rule.get("not")]:
+        found |= unsupported(sub) if isinstance(sub, dict) else set()
+    return found
+
+
+assert not unsupported(SCHEMA), f"tools/workbook.py does not enforce {sorted(unsupported(SCHEMA))}"
 
 
 class WorkbookError(ValueError):
@@ -113,6 +126,18 @@ def load(path):
                         for n, chapter in enumerate(book["chapters"], 1) for lesson in chapter["lessons"]]}
 
 
+def catalog(paths):
+    courses = []
+    seen = set()
+    for path in paths:
+        course = load(path)
+        if course["id"] in seen:
+            raise WorkbookError(f"{path}: duplicate workbook id {course['id']!r}. Choose a unique id for each workbook.")
+        seen.add(course["id"])
+        courses.append(course)
+    return courses
+
+
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description="Check Polyink workbooks against schema/workbook.schema.json.")
@@ -120,7 +145,7 @@ if __name__ == "__main__":
     parser.add_argument("--json", action="store_true", help="print each compiled course instead of a summary")
     args = parser.parse_args()
     try:
-        courses = [load(path) for path in args.paths]
+        courses = catalog(args.paths)
     except WorkbookError as e:
         sys.exit(str(e))
     for path, course in zip(args.paths, courses):
@@ -128,5 +153,6 @@ if __name__ == "__main__":
             print(json.dumps(course, ensure_ascii=False, indent=2))
         else:
             lessons = course["lessons"]
-            print(f"{path}: course {course['id']}, {len({l['chapter'] for l in lessons})} chapters, {len(lessons)} lessons,"
-                  f" {sum(len(l['items']) for l in lessons)} rows")
+            counts = {"chapter": len({l["chapter"] for l in lessons}), "lesson": len(lessons),
+                      "row": sum(len(l["items"]) for l in lessons)}
+            print(f"{path}: course {course['id']},", ", ".join(f"{n} {k}{'s' * (n != 1)}" for k, n in counts.items()))

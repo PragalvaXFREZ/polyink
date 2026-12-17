@@ -21,6 +21,8 @@ def run(code):
 
 
 run('finishSetup("", "frac")')
+assert run('library.levels.length === 1 && library.levels[0].label === "Chapters"')
+assert run('library.kindName("SENTENCES") === "Practice"')
 run('openLesson(1, 0)')
 assert run('lesson.id === "equal-shares-check" && !revealed(0)')
 run('toggleRow(0)')
