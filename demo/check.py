@@ -526,5 +526,27 @@ QTest.qWait(60)
 expect("language === 'es'")
 assert len(ink()) == 1, "workbook ink lost on restart"
 close_session()
+# The schema's row bounds: one-row and ten-row lessons of each type lay out a writing surface without warnings,
+# though the hidden character grid still holds the five kana rows of the Japanese page shown first.
+import tempfile
+def rows(n, check):
+    return [dict(write=f"palabra{i}", meaning=f"word {i}", **({"prompt": f"Situation {i}."} if check else {}))
+            for i in range(n)]
+bounds = dict(polyink=1, id="zz", name="Bounds", chapters=[
+    dict(title=f"{n} rows", lessons=[dict(id=f"{t}{n}", type=t, title=t, rows=rows(n, t == "check"))
+                                     for t in ("words", "phrases", "check")]) for n in (1, 10)])
+with tempfile.TemporaryDirectory() as tmp:
+    (Path(tmp)/"workbook.json").write_text(json.dumps(bounds), encoding="utf-8")
+    app, engine = study.build(state={}, workbooks=[Path(tmp)])
+w = engine.rootObjects()[0]
+w.resize(620, 740)
+QTest.qWait(300)
+evaluate("finishSetup('', 'zz')")
+for page in range(6):
+    for row in (0, int(evaluate(f"course[{page}].items.length")) - 1):
+        w.openLesson(page, row, False)
+        QTest.qWait(40)
+        assert item("ink").width() > 100 and item("ink").height() > 60, (page, row)
+close_session()
 assert not warnings, warnings
 print("Passed desktop interaction, ink, course navigation, bookmarks, legacy resume and example workbook checks")

@@ -1541,8 +1541,9 @@ Window {
                                 x: Math.round(10 * root.u); y: hiddenModels ? (parent.height - height) / 2 : 2
                                 width: Math.max(0, parent.width - 2 * x - (hiddenModels ? 0 : 60 * root.u))
                                 horizontalAlignment: hiddenModels ? Text.AlignHCenter : Text.AlignLeft
-                                readonly property string syllable: lesson.romaji ? lesson.romaji[modelRow.index]
-                                                                   : lesson.readings ? lesson.readings[modelRow.index] : ""
+                                // The grid keeps its last rows under other pages, which may have fewer readings.
+                                readonly property string syllable: (lesson.romaji ? lesson.romaji[modelRow.index]
+                                                                    : lesson.readings ? lesson.readings[modelRow.index] : "") || ""
                                 // A kanji row reads as its kana, its romaji and its meaning, so the two scripts are learnt together.
                                 text: kanjiPage ? [kanaFor(modelRow.index), syllable, hiddenModels ? "" : modelRow.modelData[1]].filter(Boolean).join("  ·  ")
                                     : syllable + (page_.vowelSounds[syllable] && !hiddenModels && lesson.kind === "HIRAGANA"
