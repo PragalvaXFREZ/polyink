@@ -21,7 +21,7 @@
     "native": { "description": "Course name in its own language, such as Español.", "type": "string" },
     "level": { "description": "Short level label shown with the course.", "type": "string" },
     "sample": { "description": "A few characters that show the script.", "type": "string" },
-    "credit": { "description": "Authors, sources and license of the lesson text.", "type": "string" },
+    "credit": { "description": "Authors, sources and license of the lesson text. Kept in the file; the app does not show it.", "type": "string" },
     "chapters": {
       "type": "array",
       "minItems": 1,
@@ -77,7 +77,7 @@
         "write": { "description": "Exactly what the learner writes. Printed as the model and the trace.", "type": "string", "minLength": 1 },
         "meaning": { "description": "The English meaning.", "type": "string", "minLength": 1 },
         "say": { "description": "A pronunciation guide, word for word with write where possible.", "type": "string" },
-        "note": { "description": "A short help note.", "type": "string" },
+        "note": { "description": "A short hint, shown by the help button on a words page.", "type": "string" },
         "prompt": { "description": "The situation that asks for this answer. Required in a check.", "type": "string", "minLength": 1 }
       }
     }

@@ -26,13 +26,15 @@ A workbook is a folder with one `workbook.json`. It holds a course of written ex
 
 ## Lessons
 
-Each row needs `write`, the exact text the learner writes, and its English `meaning`. `say` adds a pronunciation line and `note` adds a short hint.
+Each row needs `write`, the exact text the learner writes, and its English `meaning`. `say` is an optional pronunciation line and `note` an optional hint.
 
 | Type | The learner sees |
 | --- | --- |
-| `words` | One row per page, its meaning and pronunciation, then ruled lines with the word printed to trace. |
-| `phrases` | A sheet of sentences, each with a band to trace and write it again. |
-| `check` | A sheet of situations. Every row needs a `prompt`. The learner writes each answer from memory, then reveals it. A check must be the last lesson of its chapter. |
+| `words` | One row per page: the word, `say` and `meaning`, then ruled lines with the word printed to trace. The help button shows `note`. |
+| `phrases` | A sheet of sentences, each with `say` and `meaning` and a band to trace and write it again. `note` is not shown. |
+| `check` | A sheet of situations. Every row needs a `prompt`. The learner writes each answer from memory, then reveals `write` and `say`. `meaning` appears in the Library index and in Saved, never on the sheet. `note` is not shown. A check must be the last lesson of its chapter. |
+
+`credit` stays in the file for readers and reviewers. The app does not show it.
 
 A lesson has from one to ten rows. Ids use lowercase letters, digits and hyphens. Ids that start with `reading-` are reserved.
 
