@@ -492,6 +492,18 @@ click(item("welcomeBegin"))
 click(item("welcomeSkip"))
 click(item("welcome-es"))
 expect("language === 'es' && course.length === 3 && !setupOpen")
+# The taps a learner makes: Home continues into the first lesson, Next walks to the check, Library opens the chapter.
+click(item("continue"))
+expect("!browsing && page === 0")
+click(item("next"))
+expect("page === 1")
+click(item("next"))
+expect("page === 2 && chapterCheck")
+click(item("navLibrary"))
+click(item("level-workbook"))
+click(item("chapter0"))
+click(item("lesson0"))
+expect("!browsing && page === 0")
 spanish = study.study_data([example])["courseCatalog"][0]["lessons"]
 for page, lesson in enumerate(spanish):
     w.openLesson(page, 0, False)
