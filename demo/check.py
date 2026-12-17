@@ -119,6 +119,64 @@ def close_session():
     QTest.qWait(60)
 
 
+# Measure the first session before any other window can contribute renderer logs.
+# Each frame that changes pixels is one e-paper update. A navigation must change the screen in one frame: a canvas
+# created by the change paints a frame late, and the panel shows that as a second refresh. Empty ink tiles stay
+# hidden, so pen-free tiles never add damage. The software renderer logs the region it repaints in every frame.
+from PySide6.QtCore import QLoggingCategory
+QLoggingCategory.setFilterRules("qt.scenegraph.softwarecontext.renderer.debug=true")
+app, engine = study.build(state={})
+w = engine.rootObjects()[0]
+w.resize(1620, 2160)
+QTest.qWait(300)
+evaluate("finishSetup('Frames')")
+QTest.qWait(200)
+def redraws(code, settle=400):
+    global damage
+    damage = []
+    evaluate(code)
+    QTest.qWait(settle)
+    found, damage = damage, None
+    assert len(found) == 1, f"{code}: expected one repaint, got {found}"
+grammar = "course.findIndex(l => l.kind === 'GRAMMAR')"
+kanji = "course.findIndex(l => l.kind === 'KANJI')"
+steps = [("kana", "openLesson(0,0)"), ("library", "navLibrary()"), ("grammar", f"openLesson({grammar},0)"),
+         ("kana again", "openLesson(0,0)"), ("other kana", "openLesson(1,0)"), ("kanji", f"openLesson({kanji},0)"),
+         ("kana from kanji", "openLesson(0,0)"), ("zoom", "openZoom(0)"), ("unzoom", "zoomRow = -1"),
+         ("zoom other", "openZoom(1)"), ("unzoom other", "zoomRow = -1")]
+for name, code in steps:
+    redraws(code)
+sheet = item("ink")
+tile = w.property("inkTile")
+evaluate("sheet.requestPaint()")
+QTest.qWait(100)
+assert not [t for t in sheet.childItems() if "Canvas" in t.metaObject().className() and t.isVisible() and t.width() > 0], "empty ink tiles must stay hidden"
+# Ink survives zoom and a grammar page without late tile paints, and a live stroke damages only its tiles.
+start = sheet.mapToScene(QPointF(tile - 40, tile * .5)).toPoint()
+QTest.mousePress(w, Qt.LeftButton, Qt.NoModifier, start)
+QTest.qWait(30)
+for i in range(1, 8):
+    damage = []
+    QTest.mouseMove(w, start + QPoint(i * 30, i * 6))
+    # A busy offscreen runner can deliver the first paint after 40 ms.
+    deadline = time.monotonic() + 1
+    while not damage and time.monotonic() < deadline:
+        QTest.qWait(10)
+    QTest.qWait(40)
+    assert len(damage) == 1 and "1620x2160" not in damage[0], f"pen move {i}: {damage}"
+    damage = None
+QTest.mouseRelease(w, Qt.LeftButton, Qt.NoModifier, start + QPoint(210, 42))
+QTest.qWait(60)
+inked = w.grabWindow()
+for name, code in [("zoom with ink", "openZoom(0)"), ("unzoom with ink", "zoomRow = -1"),
+                   ("grammar with ink", f"openLesson({grammar},0)"), ("kana with ink", "openLesson(0,0)")]:
+    redraws(code)
+back = w.grabWindow()
+assert all(back.pixelColor(start + QPoint(i * 30, i * 6)).lightness() < 150 for i in range(1, 8)), "ink lost on return"
+assert len([t for t in sheet.childItems() if "Canvas" in t.metaObject().className() and t.isVisible() and t.width() > 0]) <= 3, "only inked tiles may show"
+QLoggingCategory.setFilterRules("")
+close_session()
+
 bundle = study.study_data()
 catalog = bundle["lessons"]
 by_id = {lesson["id"]: lesson for lesson in catalog}
@@ -408,63 +466,6 @@ with patch.object(study, "study_data", return_value=catalog_data):
     w = engine.rootObjects()[0]
     expect("language==='test' && enrolled.length===2 && savedRow===3 && isBookmarked(0,3)")
     close_session()
-# Each frame that changes pixels is one e-paper update. A navigation must change the screen in one frame: a canvas
-# created by the change paints a frame late, and the panel shows that as a second refresh. Empty ink tiles stay
-# hidden, so pen-free tiles never add damage. The software renderer logs the region it repaints in every frame.
-from PySide6.QtCore import QLoggingCategory
-QLoggingCategory.setFilterRules("qt.scenegraph.softwarecontext.renderer.debug=true")
-app, engine = study.build(state={})
-w = engine.rootObjects()[0]
-w.resize(1620, 2160)
-QTest.qWait(300)
-evaluate("finishSetup('Frames')")
-QTest.qWait(200)
-def redraws(code, settle=400):
-    global damage
-    damage = []
-    evaluate(code)
-    QTest.qWait(settle)
-    found, damage = damage, None
-    return len(found)
-grammar = "course.findIndex(l => l.kind === 'GRAMMAR')"
-kanji = "course.findIndex(l => l.kind === 'KANJI')"
-steps = [("kana", "openLesson(0,0)"), ("library", "navLibrary()"), ("grammar", f"openLesson({grammar},0)"),
-         ("kana again", "openLesson(0,0)"), ("other kana", "openLesson(1,0)"), ("kanji", f"openLesson({kanji},0)"),
-         ("kana from kanji", "openLesson(0,0)"), ("zoom", "openZoom(0)"), ("unzoom", "zoomRow = -1"),
-         ("zoom other", "openZoom(1)"), ("unzoom other", "zoomRow = -1")]
-for name, code in steps:
-    assert redraws(code) == 1, f"{name}: screen changed over several frames"
-sheet = item("ink")
-tile = w.property("inkTile")
-evaluate("sheet.requestPaint()")
-QTest.qWait(100)
-assert not [t for t in sheet.childItems() if "Canvas" in t.metaObject().className() and t.isVisible() and t.width() > 0], "empty ink tiles must stay hidden"
-# Ink survives zoom and a grammar page without late tile paints, and a live stroke damages only its tiles.
-start = sheet.mapToScene(QPointF(tile - 40, tile * .5)).toPoint()
-QTest.mousePress(w, Qt.LeftButton, Qt.NoModifier, start)
-QTest.qWait(30)
-for i in range(1, 8):
-    damage = []
-    QTest.mouseMove(w, start + QPoint(i * 30, i * 6))
-    # A busy offscreen runner can deliver the first paint after 40 ms.
-    deadline = time.monotonic() + 1
-    while not damage and time.monotonic() < deadline:
-        QTest.qWait(10)
-    QTest.qWait(40)
-    assert len(damage) == 1 and "1620x2160" not in damage[0], f"pen move {i}: {damage}"
-    damage = None
-QTest.mouseRelease(w, Qt.LeftButton, Qt.NoModifier, start + QPoint(210, 42))
-QTest.qWait(60)
-inked = w.grabWindow()
-for name, code in [("zoom with ink", "openZoom(0)"), ("unzoom with ink", "zoomRow = -1"),
-                   ("grammar with ink", f"openLesson({grammar},0)"), ("kana with ink", "openLesson(0,0)")]:
-    assert redraws(code) == 1, f"{name}: screen changed over several frames"
-back = w.grabWindow()
-assert all(back.pixelColor(start + QPoint(i * 30, i * 6)).lightness() < 150 for i in range(1, 8)), "ink lost on return"
-assert len([t for t in sheet.childItems() if "Canvas" in t.metaObject().className() and t.isVisible() and t.width() > 0]) <= 3, "only inked tiles may show"
-QLoggingCategory.setFilterRules("")
-close_session()
-
 # A workbook installs only through --workbook, and the format rejects what Study.qml would silently drop or misread.
 import copy, json, workbook
 example = study.root/"examples"/"spanish-greetings"
